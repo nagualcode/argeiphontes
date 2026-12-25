@@ -75,11 +75,11 @@ fn write_wav_16(path: &Path, l: &[f32], r: &[f32], sr: u32) {
 }
 
 fn export_presets() {
-    for p in FACTORY_PRESETS {
+    for (idx, p) in FACTORY_PRESETS.iter().enumerate() {
         let dir = Path::new("presets").join(p.category);
         fs::create_dir_all(&dir).expect("failed to create preset category dir");
         let file = dir.join(format!("{}.preset", p.name));
-        fs::write(&file, preset_to_toml(p)).expect("failed to write preset file");
+        fs::write(&file, preset_to_toml(idx, p)).expect("failed to write preset file");
     }
     println!("Exported {} factory presets into presets/", FACTORY_PRESETS.len());
 }

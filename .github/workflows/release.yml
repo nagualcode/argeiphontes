@@ -26,6 +26,11 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/whitebox/
       - id: v
         shell: bash
         run: |
@@ -63,6 +68,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/whitebox/
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
