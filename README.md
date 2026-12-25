@@ -16,7 +16,7 @@ This plugin brings **all eleven processors from Argeïphontes Lyre 1.004 and 2.0
 
 | Code | Engine | Classic Era | What It Does |
 |---|---|---|---|
-| **DyFM** | Dynamic FM Synthesis | AL 1 & 2 | 400-sample truncated fixed-point (`13,107,200`) FM with `8.1758 × 2^oct` pitch, 24-EDO quarter-tones, MIDI, and live audio-rate modulation (`Audio→Mod`, `Audio→Car`, `Synth/MIDI`). |
+| **DyFM** | Dynamic FM Synthesis | AL 1 & 2 | 8-voice polyphonic 400-sample truncated fixed-point (`13,107,200`) FM synthesizer & effect with `8.1758 × 2^oct` pitch, 24-EDO quarter-tones, Attack/Release envelopes, Sustain (CC 64), Pitch Bend, free-running Drone, and live audio-rate modulation (`Audio→Mod`, `Audio→Car`, `Synth/MIDI`). |
 | **TDE** | Time Domain Erosion | AL 2.0.4 | Golden-ratio (`0.6180339887499`) Fibonacci chunk cascade with all 5 authentic `TDE FLEWOUERE` flavors: *Eroysion*, *Caustique* (`.Abrade` Q15 overdrive), *Sylcke*, *Vext*, and *Negatif* (`x·\|x\|`). |
 | **TDM** | Time Domain Mutation | AL 1 & 2 | First-order `.Daleth` difference, Larry Polansky's 5 morphological mutations (*USI, ISI, IUI, UUI, LC*), asymmetric Delta-Emphasis, and exact `0.8888089` leaky pole. |
 | **MD** | Morphological Disintegration | AL 1 & 2 | Dual-era: AL 2.0.4 Golden-Ratio self-overdub with 2% fades and `-g·dB` steps, or AL 1.004 bar-napkin 5-operator derivative switcher into a `>>1` shift integrator. |
@@ -29,11 +29,12 @@ This plugin brings **all eleven processors from Argeïphontes Lyre 1.004 and 2.0
 | **LQ** | Lobster Quadrille | AL 2.0.4 | 21-operator stochastic granular sea-dance with adaptive edge fades, stochastic pre-mix, post-glitch stutter, and live MIDI operator triggering. |
 
 ### Shared Real-Time Architecture
+- **AUv2 MIDI-Controlled Effect (`aumf`) & `SYNTH -> FX` Routing:** Load in any DAW audio insert OR Logic Pro's *AU MIDI-Controlled Effects* slot to receive stereo audio and MIDI simultaneously. Play the 8-voice polyphonic `DyFM` synthesizer (with Attack/Release, Sustain CC 64, Pitch Bend, and free-running **DyFM Drone**) either standalone or routed directly through any of the other 10 classic engines (`TDE`, `TDM`, `MD`, `VK`, `ER`, `DR`, `CCC`, `RPY`, `TDC`, `LQ`).
 - **5 Built-In Target Sources:** Every dual-file classic processor works effortlessly on a single audio track using *Delayed Self*, *Reversed Memory*, *Frozen Capture*, *Cross L/R*, or the *Internal DyFM* synthesizer.
 - **Interactive Marigold Floating Function (`ff`):** Draw directly across the yellow musical staves to sculpt modulation trajectories or feed a live 400-point wavetable into `DyFM`, backed by all 5 `Quereechungke` modes (*Fixed, Rand 1..Max, Rand Min..Max, FF Curve, Strange Goat*).
 - **I Ching 64-Hexagram Oracle:** Cast any of the 64 King Wen hexagrams to deterministically seed every stochastic process and contour.
 - **3 Archival Palettes:** Switch between *Paper*, *Lamp*, and *Night* in any DAW window size (`Wide`, `Tall`, and `Slim` responsive layouts).
-- **Stage Safety:** Zero heap allocations on the audio thread (`rt-paranoid` verified), FTZ/DAZ denormals guard, sleep-on-silence, and instant 1-block **PANIC** (UI button + MIDI CC 120).
+- **Stage Safety:** Zero heap allocations on the audio thread (`rt-paranoid` verified), FTZ/DAZ denormals guard, sleep-on-silence, and instant 1-block **PANIC** (UI button + MIDI CC 120) plus All Notes Off (CC 123).
 
 ---
 
@@ -45,7 +46,7 @@ Download the latest `ArgeiphontesLyre-macOS-arm64-v*.zip` from [GitHub Releases]
 ./install.sh
 ```
 
-This copies `Argeiphontes Lyre.component` (AUv2), `.vst3`, `.clap`, and all 24 authentic anagram `.preset` files into `~/Library/Audio/Plug-Ins/` and `~/Library/Audio/Presets/Jardim Sonoro/Argeiphontes Lyre/`, clears quarantine attributes, and refreshes CoreAudio's component cache.
+This copies `Argeiphontes Lyre.component` (AUv2 `aumf`), `.vst3`, `.clap`, and all 28 authentic anagram `.preset` files into `~/Library/Audio/Plug-Ins/` and `~/Library/Audio/Presets/Jardim Sonoro/Argeiphontes Lyre/`, clears quarantine attributes, and refreshes CoreAudio's component cache.
 
 ## Build from Source
 

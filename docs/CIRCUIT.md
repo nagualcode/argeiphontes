@@ -68,10 +68,11 @@ Chunk sizes and modulation trajectories across `ER`, `DR`, `CCC`, `TDE`, `RPY`, 
 - **Exact FM Law**:
   $$\Delta f = \operatorname{trunc}\!\big(M[\phi_m \gg 15] \cdot I \cdot F_m\big), \quad \text{inc}_c = \operatorname{trunc}\!\left(\frac{13{,}107{,}200 \cdot (F_c + \Delta f)}{f_s}\right) \bmod 13{,}107{,}200$$
   $$y[n] = C[\phi_c \gg 15] \cdot A$$
-- **`[DESIGN]` Real-Time DAW Modes**:
-  1. *Audio -> Mod*: live audio input drives the FM modulator at audio rate, frequency-modulating the 400-point carrier!
+- **`[DESIGN]` Real-Time DAW Modes (v0.2.0 AUv2 `aumf` MIDI-Controlled Effect)**:
+  1. *Audio -> Mod*: live audio input drives the FM modulator at audio rate, frequency-modulating the 400-point carrier (while still layering any live MIDI chords played on top).
   2. *Audio -> Car*: DyFM phase-modulates the incoming audio through an interpolated delay line + ring-mod carrier blend.
-  3. *Synth / MIDI*: classic standalone DyFM oscillator driven by MIDI notes (or pitch knob) and the `ff` trajectory.
+  3. *Synth / MIDI*: **8-voice polyphonic** (`NUM_DYFM_VOICES = 8`) zero-allocation DyFM synthesizer with per-voice Attack (`1..2000 ms`) & Release (`10..4000 ms`) envelopes, Sustain Pedal (CC 64), Pitch Bend (±2 semitones), All Notes Off (CC 123), intelligent voice stealing, and a free-running **DyFM Drone** toggle (`dyfm_drone`).
+  4. **`SYNTH -> FX` Routing (`synth_feed`)**: routes the 8-voice polyphonic `DyFM` synthesizer (and/or Drone) directly into the front of any of the other 10 classic engines (`TDE`, `TDM`, `MD`, `VK`, `ER`, `DR`, `CCC`, `RPY`, `TDC`, `LQ`), turning the entire suite into a playable polyphonic electroacoustic instrument while preserving classic `handleLQplayingkey` MIDI operator triggering on `LQ` when `synth_feed = false`.
 
 ### 4.2 `TDE` — Time Domain Erosion (AL2 `0x000627e4`, `0x000633bc`, `.Abrade` `0x001c3294`) `[DUMP]`
 - **Fibonacci / Golden Ratio Scale Cascade (`InitFibonacciErosion`)**:

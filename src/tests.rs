@@ -37,14 +37,18 @@ fn make_sine_block(len: usize, freq: f32, sr: f32, phase0: f32) -> Vec<f32> {
 fn info_and_buses_are_valid() {
     let info = <crate::Plugin as PluginRuntime>::info();
     assert!(!info.name.is_empty());
+    assert!(
+        info.accepts_midi_in,
+        "plugin must accept MIDI input (AUv2 aumf MIDI-Controlled Effect)"
+    );
     let buses = <crate::Plugin as PluginRuntime>::bus_layouts();
     assert!(!buses.is_empty());
 
     let params = ArgeiphontesParams::default();
     let infos = params.param_infos();
     assert!(
-        infos.len() >= 60,
-        "expected full 11-engine parameter surface, got {}",
+        infos.len() >= 64,
+        "expected full 11-engine + polyphonic MIDI parameter surface, got {}",
         infos.len()
     );
     for p in &infos {
@@ -424,6 +428,136 @@ fn responsive_layout_switches_with_aspect_ratio() {
     assert_eq!(LayoutMode::pick(600.0, 1000.0), LayoutMode::Tall);
     assert_eq!(LayoutMode::pick(375.0, 812.0), LayoutMode::Slim);
     assert_eq!(LayoutMode::pick(320.0, 1180.0), LayoutMode::Slim);
+}
+
+#[test]
+fn dyfm_polyphony_sustain_release_and_voice_stealing() {
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    params.processor.set_value(0); // DyFM
+    params.dyfm_mode.set_value(2); // Synth / MIDI
+    params.dyfm_attack_ms.set_value(5.0);
+    params.dyfm_release_ms.set_value(40.0);
+    params.mix.set_value(100.0);
+
+    let zeros = vec![0.0_f32; 512];
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    // Play a 4-note chord (C4, E4, G4, B4) with zero audio input
+    for &note in &[60u8, 64, 67, 71] {
+        engine.handle_note_on(note, 0.85, &params);
+    }
+    assert_eq!(engine.active_voice_count(), 4);
+
+    let mut chord_energy = 0.0_f32;
+    for _ in 0..8 {
+        engine.process_block(&zeros, &zeros, &mut out_l, &mut out_r, &params, None);
+        for &s in out_l.iter().chain(out_r.iter()) {
+            assert!(s.is_finite() && s.abs() <= 4.0);
+            chord_energy += s * s;
+        }
+    }
+    assert!(chord_energy > 1.0, "4-voice DyFM chord must sound on zero audio input");
+
+    // Trigger 10 notes total -> bounded cleanly to NUM_DYFM_VOICES (8) via voice stealing
+    for note in 48u8..58u8 {
+        engine.handle_note_on(note, 0.8, &params);
+    }
+    assert_eq!(engine.active_voice_count(), crate::dsp::dyfm::NUM_DYFM_VOICES);
+
+    // Engage Sustain Pedal (CC 64), bend pitch +1 semitone, release all keys -> voices MUST stay held
+    engine.handle_sustain(true);
+    engine.handle_pitch_bend(12288);
+    for note in 48u8..72u8 {
+        engine.handle_note_off(note);
+    }
+    engine.process_block(&zeros, &zeros, &mut out_l, &mut out_r, &params, None);
+    assert_eq!(
+        engine.active_voice_count(),
+        crate::dsp::dyfm::NUM_DYFM_VOICES,
+        "sustain pedal must hold released voices"
+    );
+
+    // Release Sustain Pedal -> voices decay cleanly to 0
+    engine.handle_sustain(false);
+    for _ in 0..30 {
+        engine.process_block(&zeros, &zeros, &mut out_l, &mut out_r, &params, None);
+    }
+    assert_eq!(
+        engine.active_voice_count(),
+        0,
+        "all voices must finish releasing after sustain pedal lifts"
+    );
+}
+
+#[test]
+fn dyfm_drone_and_synth_feed_through_all_fx() {
+    #[cfg(feature = "rt-paranoid")]
+    {
+        assert!(truce::rt::is_active());
+        truce::rt::set_check_dealloc(true);
+    }
+
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    let telemetry = UiTelemetry::new();
+    let zeros = vec![0.0_f32; 512];
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    // 1. Free-running DyFM Drone on zero audio input
+    params.processor.set_value(0);
+    params.dyfm_mode.set_value(2);
+    params.dyfm_drone.set_value(true);
+    params.mix.set_value(100.0);
+    let mut drone_energy = 0.0_f32;
+    for _ in 0..8 {
+        engine.process_block(&zeros, &zeros, &mut out_l, &mut out_r, &params, Some(&telemetry));
+        drone_energy += out_l.iter().map(|x| x * x).sum::<f32>();
+    }
+    assert!(drone_energy > 0.25, "DyFM Drone must generate audio on zero input");
+    assert!(!engine.is_sleeping(), "engine must not sleep while DyFM Drone is active");
+    params.dyfm_drone.set_value(false);
+
+    // 2. SYNTH -> FX routing: play polyphonic DyFM directly through TDE, MD, VK, CCC, and LQ
+    //    with zero audio input and zero RT heap allocations!
+    params.synth_feed.set_value(true);
+    params.dyfm_attack_ms.set_value(5.0);
+    params.dyfm_release_ms.set_value(120.0);
+    params.mix.set_value(100.0);
+
+    let (_, allocs) = truce::rt::audit(|| {
+        let _sec = truce::rt::RtSection::enter();
+        for &proc_idx in &[1i64, 3, 4, 7, 10] {
+            params.processor.set_value(proc_idx);
+            engine.handle_note_on(60, 0.9, &params);
+            engine.handle_note_on(67, 0.85, &params);
+            let mut fx_energy = 0.0_f32;
+            for _ in 0..16 {
+                engine.process_block(
+                    &zeros,
+                    &zeros,
+                    &mut out_l,
+                    &mut out_r,
+                    &params,
+                    Some(&telemetry),
+                );
+                for &s in out_l.iter().chain(out_r.iter()) {
+                    assert!(s.is_finite() && s.abs() <= 4.0);
+                    fx_energy += s * s;
+                }
+            }
+            assert!(
+                fx_energy > 0.05,
+                "SYNTH -> FX must produce sound through engine {proc_idx} on zero input, got {fx_energy}"
+            );
+            engine.handle_all_notes_off();
+        }
+    });
+    assert_eq!(allocs, 0, "SYNTH -> FX path must be zero-allocation on audio thread");
 }
 
 // ── 4. Offscreen GUI Screenshot Verification (`#[ignore]`) ──────────────────

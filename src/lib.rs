@@ -62,20 +62,28 @@ impl PluginLogic for ArgeiphontesLyre {
     ) -> ProcessStatus {
         let _guard = NoDenormals::new();
 
-        // Dispatch incoming MIDI events (DyFM pitch, LQ keyboard triggers, CC 120 Panic)
+        // Dispatch incoming MIDI events (8-voice DyFM, LQ operator triggers, Sustain, PitchBend, CC 120 Panic)
         for ev in events.iter() {
             match ev.body {
                 EventBody::NoteOn { note, velocity, .. } => {
                     if velocity > 0 {
-                        state.engine.handle_note_on(note, velocity as f32 / 127.0);
+                        state.engine.handle_note_on(note, velocity as f32 / 127.0, params);
                     } else {
-                        state.engine.handle_note_off();
+                        state.engine.handle_note_off(note);
                     }
                 }
-                EventBody::NoteOff { .. } => state.engine.handle_note_off(),
+                EventBody::NoteOff { note, .. } => state.engine.handle_note_off(note),
+                EventBody::PitchBend { value, .. } => state.engine.handle_pitch_bend(value),
+                EventBody::ControlChange { cc: 64, value, .. } => {
+                    state.engine.handle_sustain(value >= 64);
+                }
                 EventBody::ControlChange { cc: 120, .. } => {
                     // MIDI CC 120: All Sound Off -> instant Panic
                     state.engine.trigger_midi_panic();
+                }
+                EventBody::ControlChange { cc: 123, .. } => {
+                    // MIDI CC 123: All Notes Off
+                    state.engine.handle_all_notes_off();
                 }
                 _ => {}
             }

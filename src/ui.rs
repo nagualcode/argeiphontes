@@ -10,6 +10,7 @@
 //! - Fully responsive across Wide (DAW), Tall (portrait), and Slim (Split View / compact) layouts
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
@@ -385,10 +386,18 @@ fn draw_numeric_strip(
     let proc_idx = ctx.params().processor.value().clamp(0, 10) as usize;
     let ff_p = telemetry.read_ff_phase();
     let out_db = 20.0 * telemetry.read_out_peak().max(1e-5).log10();
+    let active_voices = telemetry.active_voices.load(Ordering::Relaxed);
+    let drone_on = ctx.params().dyfm_drone.value();
+    let vox_tag = if drone_on {
+        format!("DRONE+VOX {active_voices}/8")
+    } else {
+        format!("VOX {active_voices}/8")
+    };
     let stream = format!(
-        "0.6180339887499 · 13107200 · 0.8888089 · {} [{}] · FF {:0.2} · HEX #{:02} {} · OUT {:+05.1} dB · JARDIM SONORO",
+        "0.6180339887499 · 13107200 · {} [{}] · {} · FF {:0.2} · HEX #{:02} {} · OUT {:+05.1} dB",
         PROCESSOR_CODES[proc_idx],
         PROCESSOR_ERA_TAGS[proc_idx],
+        vox_tag,
         ff_p,
         hex.number,
         hex.pinyin.to_uppercase(),
@@ -438,7 +447,7 @@ fn draw_header(
                 p,
                 Pos2::new(t_rect.left(), t_rect.bottom() - 5.0),
                 Align2::LEFT_CENTER,
-                "1997–2003 · ELEVEN ENGINES",
+                "1997–2003 · 11 ENGINES · 8-VOX MIDI",
                 FontId::monospace(8.5),
                 pal.ink_muted,
                 title_w,
@@ -950,10 +959,13 @@ fn draw_signal_colophon_card(
 ) {
     let proc_idx = ctx.params().processor.value().clamp(0, 10) as usize;
     let tgt_idx = ctx.params().target_source.value().clamp(0, 4) as usize;
+    let synth_feed = ctx.params().synth_feed.value();
+    let dyfm_drone = ctx.params().dyfm_drone.value();
+    let dyfm_mode = ctx.params().dyfm_mode.value();
     let preset = &FACTORY_PRESETS[selected_preset.min(FACTORY_PRESETS.len() - 1)];
 
     let dump_sig = match proc_idx {
-        0 => "400-PT TRUNCATED Q15 · 13,107,200 · 8.1758 × 2^OCT",
+        0 => "8-VOX POLY · 400-PT TRUNCATED Q15 · 13,107,200 · 8.1758 × 2^OCT",
         1 => "GOLDEN RATIO CASCADE · PHI = 0.6180339887499 · 5 FLAVORS",
         2 => "DALETH DIFF · POLANSKY USI/ISI/IUI/UUI/LC · POLE 0.8888089",
         3 => "AL2 FIBONACCI OVERDUB (2% FADE) · AL1 BAR-NAPKIN >>1",
@@ -976,12 +988,25 @@ fn draw_signal_colophon_card(
     p.rect_filled(flow_rect, CornerRadius::ZERO, pal.surface_alt);
     p.line_segment([flow_rect.left_bottom(), flow_rect.right_bottom()], Stroke::new(0.8_f32, pal.hairline));
 
-    let path_str = format!(
-        "SIGNAL: IN  ->  {}  ->  {} [{}]  ->  MIX  ->  OUT",
-        TARGET_SOURCE_NAMES[tgt_idx].to_uppercase(),
-        PROCESSOR_CODES[proc_idx],
-        PROCESSOR_ERA_TAGS[proc_idx]
-    );
+    let path_str = if proc_idx == 0 && dyfm_mode == 2 {
+        format!(
+            "SIGNAL: MIDI/DRONE  ->  DyFM 8-VOX [{}]  ->  MIX  ->  OUT",
+            PROCESSOR_ERA_TAGS[proc_idx]
+        )
+    } else if proc_idx > 0 && (synth_feed || dyfm_drone) {
+        format!(
+            "SIGNAL: IN + DyFM(8-VOX)  ->  {} [{}]  ->  MIX  ->  OUT",
+            PROCESSOR_CODES[proc_idx],
+            PROCESSOR_ERA_TAGS[proc_idx]
+        )
+    } else {
+        format!(
+            "SIGNAL: IN  ->  {}  ->  {} [{}]  ->  MIX  ->  OUT",
+            TARGET_SOURCE_NAMES[tgt_idx].to_uppercase(),
+            PROCESSOR_CODES[proc_idx],
+            PROCESSOR_ERA_TAGS[proc_idx]
+        )
+    };
     draw_fit_text(
         &p,
         Pos2::new(flow_rect.left() + 8.0, flow_rect.center().y),
@@ -1071,12 +1096,29 @@ fn draw_engine_controls_card(
                     2 => engraved_toggle(ui, ctx, pal, P::DyfmQuarterTone, "24-EDO 1/4T", cw),
                     _ => {}
                 });
-                r3.show(ui, |ui, cw, slot| match slot {
-                    0 => engraved_knob(ui, ctx, pal, P::DyfmCarrierOct, "CARRIER OCT", cw),
-                    1 => engraved_knob(ui, ctx, pal, P::DyfmModRatio, "MOD RATIO", cw),
-                    2 => engraved_knob(ui, ctx, pal, P::DyfmIndex, "FM INDEX", cw),
-                    _ => {}
-                });
+                if inner_w >= 380.0 {
+                    let cw5 = ((inner_w - 24.0) / 5.0).max(66.0);
+                    grid_row(ui, 5, cw5, |ui, cw, slot| match slot {
+                        0 => engraved_knob(ui, ctx, pal, P::DyfmCarrierOct, "CARRIER OCT", cw),
+                        1 => engraved_knob(ui, ctx, pal, P::DyfmModRatio, "MOD RATIO", cw),
+                        2 => engraved_knob(ui, ctx, pal, P::DyfmIndex, "FM INDEX", cw),
+                        3 => engraved_knob(ui, ctx, pal, P::DyfmAttackMs, "ATTACK", cw),
+                        4 => engraved_knob(ui, ctx, pal, P::DyfmReleaseMs, "RELEASE", cw),
+                        _ => {}
+                    });
+                } else {
+                    r3.show(ui, |ui, cw, slot| match slot {
+                        0 => engraved_knob(ui, ctx, pal, P::DyfmCarrierOct, "CARRIER OCT", cw),
+                        1 => engraved_knob(ui, ctx, pal, P::DyfmModRatio, "MOD RATIO", cw),
+                        2 => engraved_knob(ui, ctx, pal, P::DyfmIndex, "FM INDEX", cw),
+                        _ => {}
+                    });
+                    grid_row(ui, 2, (inner_w - 6.0) * 0.5, |ui, cw, slot| match slot {
+                        0 => engraved_knob(ui, ctx, pal, P::DyfmAttackMs, "ATTACK", cw),
+                        1 => engraved_knob(ui, ctx, pal, P::DyfmReleaseMs, "RELEASE", cw),
+                        _ => {}
+                    });
+                }
             }
             1 => {
                 r3.show(ui, |ui, cw, slot| match slot {
@@ -1252,6 +1294,26 @@ fn draw_universal_strip_card(
                 _ => {}
             });
         }
+
+        ui.add_space(3.0);
+        let synth_feed = ctx.params().synth_feed.value();
+        let dyfm_drone = ctx.params().dyfm_drone.value();
+        let half_w = ((inner_w - 6.0) * 0.5).max(80.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let feed_label = if synth_feed { "SYNTH -> FX : ON" } else { "SYNTH -> FX : OFF" };
+            if arch_button(ui, pal, feed_label, synth_feed, false, half_w, 24.0) {
+                ctx.begin_edit(P::SynthFeed);
+                ctx.set_param(P::SynthFeed, if synth_feed { 0.0_f64 } else { 1.0_f64 });
+                ctx.end_edit(P::SynthFeed);
+            }
+            let drone_label = if dyfm_drone { "DyFM DRONE : LIVE" } else { "DyFM DRONE : OFF" };
+            if arch_button(ui, pal, drone_label, dyfm_drone, true, half_w, 24.0) {
+                ctx.begin_edit(P::DyfmDrone);
+                ctx.set_param(P::DyfmDrone, if dyfm_drone { 0.0_f64 } else { 1.0_f64 });
+                ctx.end_edit(P::DyfmDrone);
+            }
+        });
     });
 }
 
@@ -1529,6 +1591,22 @@ fn format_knob_value(ctx: &PluginContext<ArgeiphontesParams>, id: P) -> String {
         P::DyfmCarrierOct => format!("{:.2} oct", ps.dyfm_carrier_oct.value()),
         P::DyfmModRatio => format!("{:.2}x", ps.dyfm_mod_ratio.value()),
         P::DyfmIndex => format!("{:.1}", ps.dyfm_index.value()),
+        P::DyfmAttackMs => {
+            let ms = ps.dyfm_attack_ms.value();
+            if ms >= 1000.0 {
+                format!("{:.2} s", ms * 0.001)
+            } else {
+                format!("{:.0} ms", ms)
+            }
+        }
+        P::DyfmReleaseMs => {
+            let ms = ps.dyfm_release_ms.value();
+            if ms >= 1000.0 {
+                format!("{:.2} s", ms * 0.001)
+            } else {
+                format!("{:.0} ms", ms)
+            }
+        }
         P::TdeDepth => format!("{:.0}%", ps.tde_depth.value()),
         P::TdmOmega => format!("{:.0}%", ps.tdm_omega.value()),
         P::TdmDeltaEmph => format!("{:+.0}%", ps.tdm_delta_emph.value()),

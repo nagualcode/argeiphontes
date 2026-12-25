@@ -21,6 +21,7 @@ pub struct FactoryPreset {
     pub iching_hex: i64,
     pub mix: f32,
     pub output_gain: f32,
+    pub synth_feed: bool,
     // DyFM
     pub dyfm_mode: i64,
     pub dyfm_carrier_oct: f32,
@@ -28,6 +29,9 @@ pub struct FactoryPreset {
     pub dyfm_index: f32,
     pub dyfm_wave: i64,
     pub dyfm_quarter_tone: bool,
+    pub dyfm_drone: bool,
+    pub dyfm_attack_ms: f32,
+    pub dyfm_release_ms: f32,
     // TDE
     pub tde_flavor: i64,
     pub tde_chunk_ms: f32,
@@ -102,12 +106,16 @@ const BASE: FactoryPreset = FactoryPreset {
     iching_hex: 1,
     mix: 100.0,
     output_gain: 0.0,
+    synth_feed: false,
     dyfm_mode: 0,
     dyfm_carrier_oct: 5.0,
     dyfm_mod_ratio: 2.0,
     dyfm_index: 4.5,
     dyfm_wave: 0,
     dyfm_quarter_tone: false,
+    dyfm_drone: false,
+    dyfm_attack_ms: 12.0,
+    dyfm_release_ms: 280.0,
     tde_flavor: 0,
     tde_chunk_ms: 140.0,
     tde_min_ms: 4.5,
@@ -570,6 +578,91 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         lq_density: 100.0,
         ..BASE
     },
+
+    // ── Playable MIDI Synth + FX Hybrids (AUv2 aumf / 8-Voice DyFM -> FX) ───
+    FactoryPreset {
+        name: "Scythes Infamy Minds",
+        category: "MIDI Synth",
+        comment: "8-voice polyphonic DyFM glass bell synthesizer with lush attack & release",
+        ff_shape: FfPresetShape::GoldenSpiral,
+        processor: 0,
+        iching_hex: 1,
+        mix: 100.0,
+        dyfm_mode: 2,
+        dyfm_carrier_oct: 5.0,
+        dyfm_mod_ratio: 2.756,
+        dyfm_index: 4.2,
+        dyfm_wave: 2,
+        dyfm_attack_ms: 38.0,
+        dyfm_release_ms: 720.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Minor Emotion Ideas",
+        category: "MIDI Synth",
+        comment: "8-voice DyFM chords routed through TDE Fibonacci Eroysion (Synth -> FX)",
+        ff_shape: FfPresetShape::SineArch,
+        processor: 1,
+        iching_hex: 14,
+        mix: 90.0,
+        synth_feed: true,
+        dyfm_mode: 2,
+        dyfm_mod_ratio: 1.5,
+        dyfm_index: 3.6,
+        dyfm_wave: 1,
+        dyfm_attack_ms: 45.0,
+        dyfm_release_ms: 850.0,
+        tde_flavor: 0,
+        tde_chunk_ms: 150.0,
+        tde_min_ms: 5.0,
+        tde_depth: 82.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Marigold Replication Shooting",
+        category: "MIDI Synth",
+        comment: "8-voice DyFM vocal formant synth routed into 8-generation Golden-Ratio MD",
+        ff_shape: FfPresetShape::GoldenSpiral,
+        processor: 3,
+        iching_hex: 20,
+        mix: 92.0,
+        synth_feed: true,
+        dyfm_mode: 2,
+        dyfm_mod_ratio: 2.0,
+        dyfm_index: 3.8,
+        dyfm_wave: 3,
+        dyfm_attack_ms: 60.0,
+        dyfm_release_ms: 1100.0,
+        md_era: 0,
+        md_generations: 8,
+        md_span_ms: 460.0,
+        md_db_step: 2.8,
+        md_chaos: 52.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Convent Catenoid Volcano",
+        category: "MIDI Synth",
+        comment: "8-voice DyFM FF-Table synth convolved in real time through CCC Rabelais window",
+        ff_shape: FfPresetShape::DualPeak,
+        processor: 7,
+        target_source: 0,
+        target_delay_ms: 160.0,
+        window: 3, // Rabelais S&H
+        iching_hex: 50,
+        mix: 86.0,
+        synth_feed: true,
+        dyfm_mode: 2,
+        dyfm_mod_ratio: 1.618,
+        dyfm_index: 5.2,
+        dyfm_wave: 5, // Live Floating Function table!
+        dyfm_attack_ms: 25.0,
+        dyfm_release_ms: 900.0,
+        ccc_fft_size: 2,
+        ccc_diff: 35.0,
+        ccc_ir_tilt: 15.0,
+        ..BASE
+    },
 ];
 
 pub fn apply_preset(
@@ -588,6 +681,7 @@ pub fn apply_preset(
     params.panic.set_value(false);
     params.mix.set_value(preset.mix as f64);
     params.output_gain.set_value(preset.output_gain as f64);
+    params.synth_feed.set_value(preset.synth_feed);
 
     params.dyfm_mode.set_value(preset.dyfm_mode);
     params.dyfm_carrier_oct.set_value(preset.dyfm_carrier_oct as f64);
@@ -595,6 +689,9 @@ pub fn apply_preset(
     params.dyfm_index.set_value(preset.dyfm_index as f64);
     params.dyfm_wave.set_value(preset.dyfm_wave);
     params.dyfm_quarter_tone.set_value(preset.dyfm_quarter_tone);
+    params.dyfm_drone.set_value(preset.dyfm_drone);
+    params.dyfm_attack_ms.set_value(preset.dyfm_attack_ms as f64);
+    params.dyfm_release_ms.set_value(preset.dyfm_release_ms as f64);
 
     params.tde_flavor.set_value(preset.tde_flavor);
     params.tde_chunk_ms.set_value(preset.tde_chunk_ms as f64);
@@ -682,12 +779,16 @@ mix = {mix:.4}
 output_gain = {output_gain:.4}
 panic = 0
 theme = 0
+synth_feed = {synth_feed}
 dyfm_mode = {dyfm_mode}
 dyfm_carrier_oct = {dyfm_carrier_oct:.4}
 dyfm_mod_ratio = {dyfm_mod_ratio:.4}
 dyfm_index = {dyfm_index:.4}
 dyfm_wave = {dyfm_wave}
 dyfm_quarter_tone = {dyfm_quarter_tone}
+dyfm_drone = {dyfm_drone}
+dyfm_attack_ms = {dyfm_attack_ms:.4}
+dyfm_release_ms = {dyfm_release_ms:.4}
 tde_flavor = {tde_flavor}
 tde_chunk_ms = {tde_chunk_ms:.4}
 tde_min_ms = {tde_min_ms:.4}
@@ -750,12 +851,16 @@ lq_density = {lq_density:.4}
         iching_hex = preset.iching_hex,
         mix = preset.mix,
         output_gain = preset.output_gain,
+        synth_feed = b(preset.synth_feed),
         dyfm_mode = preset.dyfm_mode,
         dyfm_carrier_oct = preset.dyfm_carrier_oct,
         dyfm_mod_ratio = preset.dyfm_mod_ratio,
         dyfm_index = preset.dyfm_index,
         dyfm_wave = preset.dyfm_wave,
         dyfm_quarter_tone = b(preset.dyfm_quarter_tone),
+        dyfm_drone = b(preset.dyfm_drone),
+        dyfm_attack_ms = preset.dyfm_attack_ms,
+        dyfm_release_ms = preset.dyfm_release_ms,
         tde_flavor = preset.tde_flavor,
         tde_chunk_ms = preset.tde_chunk_ms,
         tde_min_ms = preset.tde_min_ms,

@@ -54,6 +54,7 @@ pub struct UiTelemetry {
     pub out_peak: AtomicU32,
     pub ff_phase: AtomicU32,
     pub active_lq_op: AtomicUsize,
+    pub active_voices: AtomicUsize,
     pub sleeping: AtomicBool,
     pub sample_counter: AtomicU32,
 }
@@ -67,6 +68,7 @@ impl UiTelemetry {
             out_peak: AtomicU32::new(0.0_f32.to_bits()),
             ff_phase: AtomicU32::new(0.0_f32.to_bits()),
             active_lq_op: AtomicUsize::new(0),
+            active_voices: AtomicUsize::new(0),
             sleeping: AtomicBool::new(false),
             sample_counter: AtomicU32::new(0),
         }
@@ -242,17 +244,40 @@ impl ArgeiphontesEngine {
     }
 
     #[inline]
-    pub fn handle_note_on(&mut self, note: u8, velocity: f32) {
+    pub fn handle_note_on(&mut self, note: u8, velocity: f32, params: &ArgeiphontesParams) {
         self.sleeping = false;
         self.silence_samples = 0;
         self.midi_panic_latch = false;
-        self.dyfm.note_on(note, velocity);
-        self.lq.trigger_midi_key(note);
+        let proc_idx = params.processor.value();
+        let synth_feed = params.synth_feed.value();
+        if proc_idx == 10 && !synth_feed {
+            // Classic AL 2.0.4 `handleLQplayingkey`: MIDI keys trigger the 21 LQ operators
+            self.lq.trigger_midi_key(note);
+        } else {
+            // 8-voice polyphonic DyFM synthesizer (plays solo on DyFM or through engines 1..=10!)
+            self.dyfm.note_on(note, velocity);
+        }
     }
 
     #[inline]
-    pub fn handle_note_off(&mut self) {
-        self.dyfm.note_off();
+    pub fn handle_note_off(&mut self, note: u8) {
+        self.dyfm.note_off(note);
+        self.lq.release_midi_key();
+    }
+
+    #[inline]
+    pub fn handle_sustain(&mut self, down: bool) {
+        self.dyfm.set_sustain(down);
+    }
+
+    #[inline]
+    pub fn handle_pitch_bend(&mut self, value_14bit: u16) {
+        self.dyfm.set_pitch_bend(value_14bit);
+    }
+
+    #[inline]
+    pub fn handle_all_notes_off(&mut self) {
+        self.dyfm.all_notes_off();
         self.lq.release_midi_key();
     }
 
@@ -260,6 +285,11 @@ impl ArgeiphontesEngine {
     pub fn trigger_midi_panic(&mut self) {
         self.reset();
         self.midi_panic_latch = true;
+    }
+
+    #[inline]
+    pub fn active_voice_count(&self) -> usize {
+        self.dyfm.active_voice_count()
     }
 
     /// Process a stereo block of audio with ZERO heap allocations, ZERO locks, ZERO I/O.
@@ -289,6 +319,7 @@ impl ArgeiphontesEngine {
             if let Some(t) = telemetry {
                 t.in_peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
                 t.out_peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
+                t.active_voices.store(0, Ordering::Relaxed);
             }
             return;
         }
@@ -313,7 +344,12 @@ impl ArgeiphontesEngine {
             self.lq.reset();
         }
 
-        // Check input energy for sleep-on-silence
+        let synth_feed = params.synth_feed.value();
+        let dyfm_drone = params.dyfm_drone.value();
+        let dyfm_sounding = self.dyfm.is_sounding(dyfm_drone);
+        let feed_synth_into_fx = proc_idx != 0 && (synth_feed || (proc_idx != 10 && dyfm_sounding));
+
+        // Check input energy for sleep-on-silence (never sleep while DyFM MIDI voices or Drone sound!)
         let freeze = params.freeze.value();
         let mut in_peak = 0.0_f32;
         for i in 0..n {
@@ -325,8 +361,8 @@ impl ArgeiphontesEngine {
             }
         }
 
-        let can_sleep = !freeze && in_peak < 1e-7 && proc_idx != 0;
-        if in_peak > 1e-7 {
+        let can_sleep = !freeze && !dyfm_sounding && in_peak < 1e-7 && proc_idx != 0;
+        if in_peak > 1e-7 || dyfm_sounding {
             self.sleeping = false;
             self.silence_samples = 0;
         } else if self.sleeping && can_sleep {
@@ -336,6 +372,7 @@ impl ArgeiphontesEngine {
                 t.sleeping.store(true, Ordering::Relaxed);
                 t.in_peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
                 t.out_peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
+                t.active_voices.store(0, Ordering::Relaxed);
             }
             return;
         }
@@ -345,7 +382,7 @@ impl ArgeiphontesEngine {
         // Sync FF wavetable into DyFM if selected
         let dyfm_wave = params.dyfm_wave.value().clamp(0, 5) as usize;
         let target_src = params.target_source.value().clamp(0, 4) as usize;
-        if dyfm_wave == 5 && (proc_idx == 0 || target_src == 4) {
+        if dyfm_wave == 5 && (proc_idx == 0 || feed_synth_into_fx || target_src == 4) {
             self.dyfm.sync_ff_table(ff_bank);
             self.target_dyfm.sync_ff_table(ff_bank);
         }
@@ -363,6 +400,8 @@ impl ArgeiphontesEngine {
         let dyfm_ratio = params.dyfm_mod_ratio.value();
         let dyfm_idx = params.dyfm_index.value();
         let dyfm_qt = params.dyfm_quarter_tone.value();
+        let dyfm_atk = params.dyfm_attack_ms.value();
+        let dyfm_rel = params.dyfm_release_ms.value();
 
         let tde_flavor = params.tde_flavor.value().clamp(0, 4) as usize;
         let tde_chunk_ms = params.tde_chunk_ms.value();
@@ -431,8 +470,27 @@ impl ArgeiphontesEngine {
         let mut out_peak = 0.0_f32;
 
         for i in 0..n {
-            let dry_l = sanitize(in_l[i]);
-            let dry_r = sanitize(in_r[i]);
+            // Advance Floating Function phase
+            self.ff_phase = (self.ff_phase + ff_inc).fract();
+            let ff_val = ff_bank.sample(self.ff_phase);
+
+            // External track audio + optional 8-voice polyphonic DyFM synth feed into engines 1..=10!
+            let (mut dry_l, mut dry_r) = (sanitize(in_l[i]), sanitize(in_r[i]));
+            if feed_synth_into_fx {
+                let (sl, sr_s) = self.dyfm.render_poly_synth(
+                    dyfm_oct,
+                    dyfm_ratio,
+                    dyfm_idx,
+                    dyfm_wave,
+                    dyfm_qt,
+                    dyfm_drone,
+                    dyfm_atk,
+                    dyfm_rel,
+                    ff_val,
+                );
+                dry_l = (dry_l + sl).clamp(-1.5, 1.5);
+                dry_r = (dry_r + sr_s).clamp(-1.5, 1.5);
+            }
 
             // Record into 2-second circular memory unless frozen
             if !freeze {
@@ -443,10 +501,6 @@ impl ArgeiphontesEngine {
                     self.hist_filled += 1;
                 }
             }
-
-            // Advance Floating Function phase
-            self.ff_phase = (self.ff_phase + ff_inc).fract();
-            let ff_val = ff_bank.sample(self.ff_phase);
 
             // Synthesize / fetch secondary Target stream when needed by dual-stream processors
             let (tgt_l, tgt_r) = if needs_target {
@@ -511,6 +565,9 @@ impl ArgeiphontesEngine {
                     dyfm_idx,
                     dyfm_wave,
                     dyfm_qt,
+                    dyfm_drone,
+                    dyfm_atk,
+                    dyfm_rel,
                     ff_val,
                 ),
                 1 => self.tde.process_sample(
@@ -671,6 +728,8 @@ impl ArgeiphontesEngine {
             t.ff_phase.store(self.ff_phase.to_bits(), Ordering::Relaxed);
             t.active_lq_op
                 .store(self.lq.last_operator, Ordering::Relaxed);
+            t.active_voices
+                .store(self.dyfm.active_voice_count(), Ordering::Relaxed);
             t.sleeping.store(self.sleeping, Ordering::Relaxed);
             t.sample_counter
                 .store(self.total_samples, Ordering::Relaxed);

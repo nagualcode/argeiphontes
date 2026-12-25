@@ -160,7 +160,10 @@ pub struct ArgeiphontesParams {
     #[param(name = "Theme", range = "discrete(0, 2)", default = 0)]
     pub theme: IntParam,
 
-    // ── 0: DyFM — Dynamic FM Synthesis ──────────────────────────────────────
+    #[param(name = "Synth To FX", default = false)]
+    pub synth_feed: BoolParam,
+
+    // ── 0: DyFM — Dynamic FM Synthesis (8-Voice Polyphonic + Drone) ─────────
     #[param(name = "DyFM Mode", range = "discrete(0, 2)", default = 0)]
     pub dyfm_mode: IntParam,
 
@@ -178,6 +181,15 @@ pub struct ArgeiphontesParams {
 
     #[param(name = "DyFM 24-EDO", default = false)]
     pub dyfm_quarter_tone: BoolParam,
+
+    #[param(name = "DyFM Drone", default = false)]
+    pub dyfm_drone: BoolParam,
+
+    #[param(name = "DyFM Attack", range = "log(1, 2000)", default = 12.0, unit = "ms", smooth = "exp(10)")]
+    pub dyfm_attack_ms: FloatParam,
+
+    #[param(name = "DyFM Release", range = "log(10, 4000)", default = 280.0, unit = "ms", smooth = "exp(10)")]
+    pub dyfm_release_ms: FloatParam,
 
     // ── 1: TDE — Time Domain Erosion ────────────────────────────────────────
     #[param(name = "TDE Flavor", range = "discrete(0, 4)", default = 0)]
