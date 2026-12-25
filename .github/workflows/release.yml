@@ -27,10 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /*
-            !/whitebox/
+            .cargo
+            .github
+            docs
+            presets
+            src
+            tools
       - id: v
         shell: bash
         run: |
@@ -69,10 +72,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /*
-            !/whitebox/
+            .cargo
+            .github
+            docs
+            presets
+            src
+            tools
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
