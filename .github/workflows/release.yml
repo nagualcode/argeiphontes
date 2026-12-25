@@ -70,6 +70,10 @@ jobs:
             standalone_bin: argeiphontes-standalone
 
     steps:
+      - name: Allow Classic Mac OS index paths on Windows sparse-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.protectNTFS false
+
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
