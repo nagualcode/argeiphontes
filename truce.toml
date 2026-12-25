@@ -1,0 +1,17 @@
+[vendor]
+name = "Jardim Sonoro"
+id = "com.jardimsonoro"
+url = "https://github.com/nagualcode/argeiphontes"
+au_manufacturer = "JdSn"
+
+[[plugin]]
+name = "Argeiphontes Lyre"
+bundle_id = "argeiphontes"
+crate = "argeiphontes"
+category = "effect"
+description = """Argeïphontes Lyre brings all 11 electroacoustic processors from Akira Rabelais's classic Mac OS Argeïphontes Lyre 1 & 2 into one modern real-time plugin: Dynamic FM Synthesis, Time Domain Erosion, Time Domain Mutation, Morphological Disintegration, Verwechslung Kaffeetasse, Eviscerator Reanimator, Dynamic Reamplitudedingly, Convolved Concatenation, Replacementinglyed, Time Domain Compression, and Lobster Quadrille."""
+fourcc = "ArLy"
+au3_subtype = "ArL3"
+au_tag = "Effects"
+vst3_subcategory = "Tools"
+au3_name = "Argeiphontes Lyre (AUv3)"

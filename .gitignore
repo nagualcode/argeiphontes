@@ -1,0 +1,9 @@
+/target/
+/dist/
+/reference/
+*.wav
+*.aif
+*.aiff
+*.png.tmp
+.DS_Store
+**/.DS_Store

@@ -1,0 +1,575 @@
+//! Quality-gate, white-box DSP verification, RT-safety, and offscreen GUI screenshot
+//! tests for Argeïphontes Lyre (following Jardim Sonoro `quality-gates.md` & `responsive-gui.md`).
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use truce::prelude::*;
+use truce_core::PluginRuntime;
+
+use crate::dsp::ccc::calc_differential;
+use crate::dsp::dyfm::DyFmProcessor;
+use crate::dsp::er::chunk_ring_overlap_sample;
+use crate::dsp::fft::Radix2Fft;
+use crate::dsp::floating_fn::{FfMode, FloatingFunctionBank, eval_quereechungke};
+use crate::dsp::iching::hexagram;
+use crate::dsp::lq::LqProcessor;
+use crate::dsp::rng::KatunRng;
+use crate::dsp::tdc::TdcProcessor;
+use crate::dsp::tde::TdeProcessor;
+use crate::dsp::vk::VkProcessor;
+use crate::dsp::windows::{WindowType, fill_window};
+use crate::dsp::{ArgeiphontesEngine, UiTelemetry};
+use crate::params::{ArgeiphontesParams, NUM_PROCESSORS};
+use crate::presets::{FACTORY_PRESETS, apply_preset};
+use crate::ui::LayoutMode;
+
+fn make_sine_block(len: usize, freq: f32, sr: f32, phase0: f32) -> Vec<f32> {
+    (0..len)
+        .map(|i| 0.4 * (phase0 + core::f32::consts::TAU * freq * (i as f32) / sr).sin())
+        .collect()
+}
+
+// ── 1. Plugin Metadata, Buses, and State Safety ─────────────────────────────
+
+#[test]
+fn info_and_buses_are_valid() {
+    let info = <crate::Plugin as PluginRuntime>::info();
+    assert!(!info.name.is_empty());
+    let buses = <crate::Plugin as PluginRuntime>::bus_layouts();
+    assert!(!buses.is_empty());
+
+    let params = ArgeiphontesParams::default();
+    let infos = params.param_infos();
+    assert!(
+        infos.len() >= 60,
+        "expected full 11-engine parameter surface, got {}",
+        infos.len()
+    );
+    for p in &infos {
+        assert!(p.default_plain.is_finite(), "param {} default not finite", p.name);
+    }
+}
+
+#[test]
+fn state_round_trips_and_survives_garbage() {
+    let p1 = <crate::Plugin as PluginExport>::create();
+    apply_preset(p1.params(), &FACTORY_PRESETS[7], None);
+    let infos = p1.params().param_infos();
+    let saved: Vec<(u32, f64)> = infos
+        .iter()
+        .map(|i| (i.id, p1.params().get_normalized(i.id).unwrap_or(0.0)))
+        .collect();
+
+    let mut p2 = <crate::Plugin as PluginExport>::create();
+    for &(id, v) in &saved {
+        p2.params().set_normalized(id, v);
+    }
+    assert_eq!(p2.params().processor.value(), FACTORY_PRESETS[7].processor);
+    assert!((p2.params().tdm_omega.value() - FACTORY_PRESETS[7].tdm_omega).abs() < 0.2);
+
+    // Must survive corrupt state bytes without panicking
+    let garbage = [0xFFu8, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x19, 0x97, 0x20, 0x04];
+    let _ = p2.load_state(&garbage);
+}
+
+// ── 2. Audio Safety & Real-Time Allocation Gates ────────────────────────────
+
+#[test]
+fn untouched_it_is_quiet() {
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    let zeros = vec![0.0_f32; 512];
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    for proc_idx in 0..NUM_PROCESSORS {
+        params.processor.set_value(proc_idx as i64);
+        engine.reset();
+        for _ in 0..6 {
+            engine.process_block(&zeros, &zeros, &mut out_l, &mut out_r, &params, None);
+            for &s in out_l.iter().chain(out_r.iter()) {
+                assert!(
+                    s.abs() < 1e-6,
+                    "expected silence on zero input for proc {proc_idx}, got {s}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bad_sample_from_the_host_does_not_silence_the_plugin() {
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    let mut sig = make_sine_block(512, 220.0, 48000.0, 0.0);
+    sig[10] = f32::NAN;
+    sig[20] = f32::INFINITY;
+    sig[30] = f32::NEG_INFINITY;
+    let clean = make_sine_block(512, 220.0, 48000.0, 0.0);
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    for proc_idx in 0..NUM_PROCESSORS {
+        params.processor.set_value(proc_idx as i64);
+        engine.reset();
+        engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+        for &s in out_l.iter().chain(out_r.iter()) {
+            assert!(s.is_finite(), "non-finite output after NaN/Inf input on proc {proc_idx}");
+        }
+        // Subsequent clean blocks must continue producing finite non-zero audio
+        let mut energy = 0.0_f32;
+        for _ in 0..16 {
+            engine.process_block(&clean, &clean, &mut out_l, &mut out_r, &params, None);
+            for &s in out_l.iter().chain(out_r.iter()) {
+                assert!(s.is_finite(), "NaN persisted on proc {proc_idx}");
+                energy += s * s;
+            }
+        }
+        assert!(energy > 1e-4, "proc {proc_idx} went dead after bad host sample");
+    }
+}
+
+#[test]
+fn panic_silences_everything_at_once() {
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    apply_preset(&params, &FACTORY_PRESETS[10], None); // MD Golden Ratio
+
+    let sig = make_sine_block(512, 220.0, 48000.0, 0.0);
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+    for _ in 0..12 {
+        engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+    }
+
+    // Trigger Panic -> immediate exact zero output in the very first block
+    params.panic.set_value(true);
+    engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+    for &s in out_l.iter().chain(out_r.iter()) {
+        assert_eq!(s, 0.0, "panic must silence immediately");
+    }
+}
+
+#[test]
+fn process_is_allocation_free() {
+    #[cfg(feature = "rt-paranoid")]
+    {
+        assert!(truce::rt::is_active(), "run with --features rt-paranoid");
+        truce::rt::set_check_dealloc(true);
+    }
+
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    let telemetry = UiTelemetry::new();
+    let sig = make_sine_block(512, 330.0, 48000.0, 0.0);
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    // Warm up outside RT section
+    engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, Some(&telemetry));
+
+    let (_, allocs) = truce::rt::audit(|| {
+        let _sec = truce::rt::RtSection::enter();
+        for proc_idx in 0..NUM_PROCESSORS {
+            params.processor.set_value(proc_idx as i64);
+            for _ in 0..6 {
+                engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, Some(&telemetry));
+            }
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "RT allocation detected in process_block: {allocs} allocs"
+    );
+}
+
+#[test]
+fn the_rt_checker_catches_an_allocation() {
+    #[cfg(feature = "rt-paranoid")]
+    {
+        assert!(truce::rt::is_active());
+        let (_, allocs) = truce::rt::audit(|| {
+            let _sec = truce::rt::RtSection::enter();
+            let v = vec![1u8; 64];
+            std::hint::black_box(&v);
+        });
+        assert!(
+            allocs > 0,
+            "negative control failed: RT paranoid allocator did not detect Vec allocation!"
+        );
+    }
+}
+
+#[test]
+fn extreme_settings_stay_finite_and_bounded() {
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    let sig = make_sine_block(512, 180.0, 48000.0, 0.0);
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    for proc_idx in 0..NUM_PROCESSORS {
+        params.processor.set_value(proc_idx as i64);
+        params.output_gain.set_value(12.0);
+        params.mix.set_value(100.0);
+        params.dyfm_index.set_value(20.0);
+        params.tde_depth.set_value(100.0);
+        params.tdm_delta_emph.set_value(100.0);
+        params.tdm_leak.set_value(0.99);
+        params.md_generations.set_value(12);
+        params.vk_spin_offset.set_value(1000.0);
+        params.er_overlap_pct.set_value(90.0);
+        params.er_ring_overlap.set_value(true);
+        params.tdc_ratio.set_value(12.0);
+        engine.reset();
+
+        for _ in 0..16 {
+            engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+            for &s in out_l.iter().chain(out_r.iter()) {
+                assert!(s.is_finite(), "non-finite sample in proc {proc_idx}");
+                assert!(s.abs() <= 4.0, "unbounded sample {s} in proc {proc_idx}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_preset_parses_sounds_and_stays_bounded() {
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    let telemetry = UiTelemetry::new();
+
+    let sig_l = make_sine_block(512, 220.0, 48000.0, 0.0);
+    let sig_r = make_sine_block(512, 330.0, 48000.0, 0.7);
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    for preset in FACTORY_PRESETS {
+        apply_preset(&params, preset, Some(&telemetry.ff));
+        engine.reset();
+        let mut energy = 0.0_f32;
+        for _ in 0..24 {
+            engine.process_block(
+                &sig_l,
+                &sig_r,
+                &mut out_l,
+                &mut out_r,
+                &params,
+                Some(&telemetry),
+            );
+            for &s in out_l.iter().chain(out_r.iter()) {
+                assert!(s.is_finite(), "NaN in preset {}", preset.name);
+                assert!(s.abs() <= 4.0, "unbounded sample in preset {}", preset.name);
+                energy += s * s;
+            }
+        }
+        assert!(energy > 1e-4, "preset {} produced silence!", preset.name);
+    }
+}
+
+#[test]
+fn silence_sleeps_and_wakes_on_audio() {
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let params = ArgeiphontesParams::default();
+    params.processor.set_value(1);
+    let zeros = vec![0.0_f32; 512];
+    let mut out_l = vec![0.0_f32; 512];
+    let mut out_r = vec![0.0_f32; 512];
+
+    for _ in 0..70 {
+        engine.process_block(&zeros, &zeros, &mut out_l, &mut out_r, &params, None);
+    }
+    assert!(engine.is_sleeping(), "engine should sleep after >0.6s silence");
+
+    let sig = make_sine_block(512, 440.0, 48000.0, 0.0);
+    let mut energy = 0.0_f32;
+    for _ in 0..16 {
+        engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+        energy += out_l.iter().map(|x| x * x).sum::<f32>();
+    }
+    assert!(!engine.is_sleeping(), "engine must wake on audio");
+    assert!(energy > 0.5, "engine must output audio after waking");
+}
+
+#[test]
+fn variable_block_sizes_and_sample_rates_are_safe() {
+    let rates = [44100.0_f32, 48000.0, 96000.0];
+    let blocks = [32usize, 64, 127, 512, 1024];
+    let params = ArgeiphontesParams::default();
+    let mut engine = ArgeiphontesEngine::new();
+
+    for &sr in &rates {
+        engine.set_sample_rate(sr);
+        for proc_idx in 0..NUM_PROCESSORS {
+            params.processor.set_value(proc_idx as i64);
+            engine.reset();
+            for &blk in &blocks {
+                let sig = make_sine_block(blk, 300.0, sr, 0.0);
+                let mut out_l = vec![0.0_f32; blk];
+                let mut out_r = vec![0.0_f32; blk];
+                engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+                for &s in out_l.iter().chain(out_r.iter()) {
+                    assert!(s.is_finite(), "non-finite at sr={sr} proc={proc_idx} blk={blk}");
+                }
+            }
+        }
+    }
+}
+
+// ── 3. White-Box [DUMP] DSP Formula Verification Tests ──────────────────────
+
+#[test]
+fn dump_windows_match_classic_formulas() {
+    let mut rng = KatunRng::new(42);
+    let mut w = [0.0_f32; 256];
+
+    // VonHann AL2 quirk: 0.5 - 0.4 * cos -> floor 0.1, peak 0.9
+    fill_window(&mut w, 256, WindowType::VonHann, &mut rng);
+    assert!((w[0] - 0.10).abs() < 1e-4, "VonHann endpoint {}", w[0]);
+    assert!((w[128] - 0.90).abs() < 2e-3, "VonHann center {}", w[128]);
+
+    // Hamming: 0.54 - 0.46 * cos -> floor 0.08, peak 1.0
+    fill_window(&mut w, 256, WindowType::Hamming, &mut rng);
+    assert!((w[0] - 0.08).abs() < 1e-4);
+    assert!((w[128] - 1.00).abs() < 2e-3);
+
+    // Carte: white noise in [0, 1] with non-zero variance
+    fill_window(&mut w, 256, WindowType::Carte, &mut rng);
+    let min_c = w.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_c = w.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(min_c >= 0.0 && max_c <= 1.0 && (max_c - min_c) > 0.5);
+
+    // Rabelais: stochastic S&H steps in [0, 1] with repeated adjacent samples
+    fill_window(&mut w, 256, WindowType::Rabelais, &mut rng);
+    let repeats = w.windows(2).filter(|p| (p[0] - p[1]).abs() < 1e-7).count();
+    assert!(repeats > 100, "Rabelais S&H window should hold plateaus, got {repeats}");
+}
+
+#[test]
+fn dump_dyfm_pitch_and_tde_fibonacci_and_ccc_differential_match() {
+    // DyFM octave law: oct=5 -> 8.1757989 * 32 = 261.625565 Hz (middle C4)
+    let c4 = DyFmProcessor::octave_to_hz(5.0, false);
+    assert!((c4 - 261.625_565).abs() < 1e-3, "DyFM C4 mismatch: {c4}");
+    // 24-EDO quarter tone halfway between C4 and C#4
+    let q = DyFmProcessor::octave_to_hz(5.0 + 1.0 / 24.0, true);
+    assert!((q - 269.291_8).abs() < 1e-2, "DyFM 24-EDO mismatch: {q}");
+
+    // TDE Fibonacci cascade: 1000 -> 618 -> 381 -> 235 -> 145
+    let mut scales = [0usize; 24];
+    let n = TdeProcessor::fibonacci_scales(1000, 100, &mut scales);
+    assert_eq!(&scales[..n], &[1000, 618, 381, 235, 145]);
+
+    // CCC CalcDifferential(50) -> fade = 15%, overlap = 25.4%
+    let (fade, ovlp) = calc_differential(50.0);
+    assert!((fade - 15.0).abs() < 1e-4);
+    assert!((ovlp - 25.4).abs() < 1e-4);
+
+    // ER ChunkRingOverlap exact bitshift overload on loud overlap
+    let r_loud = chunk_ring_overlap_sample(0.95, 0.95);
+    let r_soft = chunk_ring_overlap_sample(0.25, 0.25);
+    assert!(r_loud.is_finite() && r_loud.abs() <= 1.0);
+    assert!(r_soft.is_finite() && r_soft.abs() <= 1.0);
+
+    // VK RealSpinAroundALimit_Double folds 1250 around 1000 -> 750
+    let folded = VkProcessor::spin_around_limit(1250.0, 1000.0);
+    assert!((folded - 750.0).abs() < 1e-6, "VK fold mismatch: {folded}");
+
+    // TDC classic inverted curve at x=0.5, ratio=1 -> |0.5|^1 - 1 = -0.5 -> * 0.55 = -0.275
+    let tdc = TdcProcessor::gain_tdc_sample(0.5, 1.0, true);
+    assert!((tdc - (-0.275)).abs() < 1e-3, "TDC classic invert mismatch: {tdc}");
+
+    // LQ adaptive fade lengths
+    assert_eq!(LqProcessor::adaptive_fade_len(200), 20);
+    assert_eq!(LqProcessor::adaptive_fade_len(80), 20);
+    assert_eq!(LqProcessor::adaptive_fade_len(40), 20);
+
+    // FFT round trip
+    let fft = Radix2Fft::new();
+    let x = make_sine_block(1024, 440.0, 48000.0, 0.2);
+    let mut re = x.clone();
+    let mut im = vec![0.0_f32; 1024];
+    fft.fft_complex(&mut re, &mut im, 1024, false);
+    fft.fft_complex(&mut re, &mut im, 1024, true);
+    for i in 0..1024 {
+        assert!((re[i] - x[i]).abs() < 1e-5);
+    }
+
+    // I Ching hexagram #1 Qian = all Yang, #2 Kun = all Yin
+    assert_eq!(hexagram(1).lines, 0b111111);
+    assert_eq!(hexagram(2).lines, 0b000000);
+
+    // Floating Function Quereechungke curve mode
+    let ff = FloatingFunctionBank::new();
+    let mut rng = KatunRng::new(7);
+    let mut goat = 0.5;
+    let v = eval_quereechungke(FfMode::FfCurve, 50.0, 10.0, 110.0, 0.5, &mut goat, &mut rng);
+    assert!((v - 60.0).abs() < 1e-4);
+    assert!(ff.sample(0.5).is_finite());
+}
+
+#[test]
+fn responsive_layout_switches_with_aspect_ratio() {
+    assert_eq!(LayoutMode::pick(980.0, 600.0), LayoutMode::Wide);
+    assert_eq!(LayoutMode::pick(1400.0, 420.0), LayoutMode::Wide);
+    assert_eq!(LayoutMode::pick(820.0, 1180.0), LayoutMode::Tall);
+    assert_eq!(LayoutMode::pick(600.0, 1000.0), LayoutMode::Tall);
+    assert_eq!(LayoutMode::pick(375.0, 812.0), LayoutMode::Slim);
+    assert_eq!(LayoutMode::pick(320.0, 1180.0), LayoutMode::Slim);
+}
+
+// ── 4. Offscreen GUI Screenshot Verification (`#[ignore]`) ──────────────────
+
+fn write_rgba_png(path: &Path, rgba: &[u8], width: u32, height: u32) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create screenshot parent dir");
+    }
+    // Encode uncompressed-filter / zlib PNG via minimal pure-Rust CRC32 + zlib stored blocks
+    // OR use truce_test / png crate? Wait: let's write a tiny valid PNG writer using flate2?
+    // Even simpler: write raw PPM and convert via ImageMagick/python, OR write valid PNG directly
+    // with stored deflate blocks (zero extra dependencies!).
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+
+    let crc32 = |data: &[u8]| -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    };
+    let push_chunk = |out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]| {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(payload);
+        let c = crc32(&out[start..]);
+        out.extend_from_slice(&c.to_be_bytes());
+    };
+
+    // IHDR
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    push_chunk(&mut png, b"IHDR", &ihdr);
+
+    // Raw scanlines (filter byte 0 + RGBA row)
+    let stride = (width as usize) * 4;
+    let mut raw = Vec::with_capacity((stride + 1) * (height as usize));
+    for y in 0..(height as usize) {
+        raw.push(0u8);
+        raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+    }
+
+    // Zlib stream using uncompressed stored deflate blocks (RFC 1950 + 1951, 100% standard!)
+    let mut z = Vec::new();
+    z.push(0x78); // CMF
+    z.push(0x01); // FLG
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let take = (raw.len() - pos).min(65535);
+        let is_last = pos + take >= raw.len();
+        z.push(if is_last { 0x01 } else { 0x00 });
+        let len16 = take as u16;
+        z.extend_from_slice(&len16.to_le_bytes());
+        z.extend_from_slice(&(!len16).to_le_bytes());
+        z.extend_from_slice(&raw[pos..pos + take]);
+        pos += take;
+    }
+    // Adler-32 checksum
+    let mut s1 = 1u32;
+    let mut s2 = 0u32;
+    for &b in &raw {
+        s1 = (s1 + b as u32) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    z.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    push_chunk(&mut png, b"IDAT", &z);
+    push_chunk(&mut png, b"IEND", &[]);
+    fs::write(path, png).expect("write png");
+}
+
+#[test]
+#[ignore]
+fn screenshots() {
+    let plugin = <crate::Plugin as PluginExport>::create();
+    apply_preset(plugin.params(), &FACTORY_PRESETS[0], Some(&crate::shared_telemetry().ff));
+    // Feed a short audio burst so the live oscilloscope displays an authentic eroded waveform!
+    let mut engine = ArgeiphontesEngine::new();
+    engine.set_sample_rate(48000.0);
+    let sig = make_sine_block(1024, 220.0, 48000.0, 0.0);
+    let mut out_l = vec![0.0_f32; 1024];
+    let mut out_r = vec![0.0_f32; 1024];
+    for _ in 0..8 {
+        engine.process_block(
+            &sig,
+            &sig,
+            &mut out_l,
+            &mut out_r,
+            plugin.params(),
+            Some(crate::shared_telemetry()),
+        );
+    }
+
+    let params_arc = plugin.params_arc();
+    let params_dyn: Arc<dyn Params> = Arc::clone(&params_arc) as Arc<dyn Params>;
+    let mut ed = crate::ui::create_editor(params_arc, Arc::clone(crate::shared_telemetry()));
+    let (rgba, w, h) = ed.screenshot(Arc::clone(&params_dyn)).expect("screenshot failed");
+    write_rgba_png(Path::new("docs/screenshot.png"), &rgba, w, h);
+
+    // Also render Night theme and Lamp theme samples for visual review
+    plugin.params().theme.set_value(1);
+    let (rgba_l, wl, hl) = ed.screenshot(Arc::clone(&params_dyn)).expect("lamp screenshot failed");
+    write_rgba_png(Path::new("target/sizes/theme_lamp.png"), &rgba_l, wl, hl);
+
+    plugin.params().theme.set_value(2);
+    plugin.params().processor.set_value(0); // DyFM in Night mode
+    let (rgba_n, wn, hn) = ed.screenshot(Arc::clone(&params_dyn)).expect("night screenshot failed");
+    write_rgba_png(Path::new("target/sizes/theme_night_dyfm.png"), &rgba_n, wn, hn);
+}
+
+#[test]
+#[ignore]
+fn screenshot_sizes() {
+    let plugin = <crate::Plugin as PluginExport>::create();
+    apply_preset(plugin.params(), &FACTORY_PRESETS[0], Some(&crate::shared_telemetry().ff));
+    let params_arc = plugin.params_arc();
+    let params_dyn: Arc<dyn Params> = Arc::clone(&params_arc) as Arc<dyn Params>;
+    let mut ed = crate::ui::create_editor(params_arc, Arc::clone(crate::shared_telemetry()));
+
+    let cases: &[(&str, u32, u32)] = &[
+        ("wide_default_980x600", 980, 600),
+        ("daw_strip_1400x420", 1400, 420),
+        ("ipad_land_1180x820", 1180, 820),
+        ("ipad_port_820x1180", 820, 1180),
+        ("mac_square_900x900", 900, 900),
+        ("mac_small_480x380", 480, 380),
+        ("split_view_375x812", 375, 812),
+        ("slim_min_320x568", 320, 568),
+    ];
+
+    for &(name, w, h) in cases {
+        let _ = ed.set_size(w, h);
+        let (rgba, rw, rh) = ed
+            .screenshot(Arc::clone(&params_dyn))
+            .unwrap_or_else(|| panic!("screenshot failed at {w}x{h}"));
+        let p = Path::new("target/sizes").join(format!("{name}.png"));
+        write_rgba_png(&p, &rgba, rw, rh);
+    }
+}
