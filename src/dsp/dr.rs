@@ -8,8 +8,10 @@
 use crate::dsp::fastmath::peak_abs;
 use crate::dsp::floating_fn::{FfMode, eval_quereechungke};
 use crate::dsp::rng::KatunRng;
+use crate::dsp::stream::ChunkStream;
 
-const MAX_DR_CHUNK: usize = 32768;
+/// Longest chunk, in seconds.
+const MAX_CHUNK_SECONDS: f32 = 0.400;
 
 pub struct DrProcessor {
     sr: f32,
@@ -17,48 +19,58 @@ pub struct DrProcessor {
     in_r: Vec<f32>,
     out_l: Vec<f32>,
     out_r: Vec<f32>,
-    write_pos: usize,
-    read_pos: usize,
-    active_len: usize,
+    stream: ChunkStream,
+    filled: usize,
+    /// Length of the chunk being collected; `0` before the first.
+    chunk: usize,
     prev_gain_l: f32,
     prev_gain_r: f32,
     goat_state: f32,
-    ready: bool,
 }
 
 impl DrProcessor {
     pub fn new() -> Self {
-        Self {
-            sr: 48000.0,
-            in_l: vec![0.0; MAX_DR_CHUNK],
-            in_r: vec![0.0; MAX_DR_CHUNK],
-            out_l: vec![0.0; MAX_DR_CHUNK],
-            out_r: vec![0.0; MAX_DR_CHUNK],
-            write_pos: 0,
-            read_pos: 0,
-            active_len: 3840,
+        let mut engine = Self {
+            sr: 0.0,
+            in_l: Vec::new(),
+            in_r: Vec::new(),
+            out_l: Vec::new(),
+            out_r: Vec::new(),
+            stream: ChunkStream::new(),
+            filled: 0,
+            chunk: 0,
             prev_gain_l: 1.0,
             prev_gain_r: 1.0,
             goat_state: 0.5,
-            ready: false,
-        }
+        };
+        engine.set_sample_rate(48_000.0);
+        engine
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
+        let max = (self.sr * MAX_CHUNK_SECONDS) as usize + 1;
+        for buf in [&mut self.in_l, &mut self.in_r, &mut self.out_l, &mut self.out_r] {
+            buf.resize(max, 0.0);
+        }
+        self.stream.set_capacity(max);
     }
 
     pub fn reset(&mut self) {
-        self.in_l.fill(0.0);
-        self.in_r.fill(0.0);
-        self.out_l.fill(0.0);
-        self.out_r.fill(0.0);
-        self.write_pos = 0;
-        self.read_pos = 0;
+        self.stream.reset();
+        self.filled = 0;
+        self.chunk = 0;
         self.prev_gain_l = 1.0;
         self.prev_gain_r = 1.0;
         self.goat_state = 0.5;
-        self.ready = false;
+    }
+
+    /// Choose the length of the chunk that starts now: `len_ms` out of at most `max_ms`.
+    fn plan(&mut self, len_ms: f32, max_ms: f32) {
+        let samples = |ms: f32| ((ms * 0.001 * self.sr) as usize).clamp(128, self.in_l.len());
+        let (len, lag) = (samples(len_ms), samples(max_ms.max(len_ms)));
+        self.stream.set_lag(lag);
+        self.chunk = len.min(self.stream.lag());
     }
 
     /// Apply AL 2.0.4 `NormalizeChunkToPercent` / `_WithSmoothing` (10% edge ramps) [DUMP].
@@ -118,26 +130,18 @@ impl DrProcessor {
         ff_val: f32,
         rng: &mut KatunRng,
     ) -> (f32, f32) {
-        if !self.ready && self.write_pos == 0 {
-            self.active_len = ((chunk_ms * 0.001 * self.sr) as usize).clamp(128, MAX_DR_CHUNK);
+        // The longest chunk these settings can ask for: the lag that never runs dry
+        let max_ms = if ff_mode == FfMode::Fixed { chunk_ms } else { chunk_ms.clamp(20.0, 400.0) };
+        if self.chunk == 0 {
+            self.plan(chunk_ms, max_ms);
         }
 
-        self.in_l[self.write_pos] = in_l;
-        self.in_r[self.write_pos] = in_r;
+        self.in_l[self.filled] = in_l;
+        self.in_r[self.filled] = in_r;
+        self.filled += 1;
 
-        let (yl, yr) = if self.ready {
-            (self.out_l[self.read_pos], self.out_r[self.read_pos])
-        } else {
-            (in_l, in_r)
-        };
-
-        self.write_pos += 1;
-        if self.ready {
-            self.read_pos = (self.read_pos + 1) % self.active_len.max(1);
-        }
-
-        if self.write_pos >= self.active_len {
-            let n = self.active_len;
+        if self.filled >= self.chunk {
+            let n = self.chunk;
             let floor_amp = 10.0_f32.powf(floor_db * 0.05);
             let triggered = rng.chance((prob_pct * 0.01).clamp(0.0, 1.0));
             // Target level modulated by Floating Function contour
@@ -169,6 +173,8 @@ impl DrProcessor {
                 &mut self.prev_gain_r,
                 triggered,
             );
+            self.stream.lay(&self.out_l[..n], &self.out_r[..n], 0, 0);
+            self.filled = 0;
 
             // Pick next chunk length via Quereechungke [DUMP]
             let next_ms = eval_quereechungke(
@@ -180,13 +186,10 @@ impl DrProcessor {
                 &mut self.goat_state,
                 rng,
             );
-            self.active_len = ((next_ms * 0.001 * self.sr) as usize).clamp(128, MAX_DR_CHUNK);
-            self.write_pos = 0;
-            self.read_pos = 0;
-            self.ready = true;
+            self.plan(next_ms, max_ms);
         }
 
-        (yl, yr)
+        self.stream.hear((in_l, in_r))
     }
 }
 

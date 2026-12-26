@@ -588,6 +588,73 @@ fn variable_block_sizes_and_sample_rates_are_safe() {
     }
 }
 
+// ── 2b. Neutral settings are neutral ────────────────────────────────────────
+
+/// Render a mono signal through a fresh engine, in blocks of 512.
+fn through(params: &ArgeiphontesParams, sig: &[f32]) -> Vec<f32> {
+    params.set_sample_rate(48000.0);
+    params.snap_smoothers();
+    let mut engine = ArgeiphontesEngine::new();
+    let (mut l, mut r) = (vec![0.0_f32; sig.len()], vec![0.0_f32; sig.len()]);
+    for ((x, l), r) in sig.chunks(512).zip(l.chunks_mut(512)).zip(r.chunks_mut(512)) {
+        engine.process_block(x, x, l, r, params, None);
+    }
+    l
+}
+
+/// Largest difference between `y` and `x` heard `lag` samples late, once both are under way.
+fn error_at_lag(x: &[f32], y: &[f32], lag: usize) -> f32 {
+    (24000..y.len()).map(|i| (y[i] - x[i - lag]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_chunk_engine_with_nothing_to_do_is_a_plain_delay() {
+    let quiet: Vec<f32> = make_sine_block(96000, 220.0, 48000.0, 0.0).iter().map(|s| s * 0.25).collect();
+
+    let tde = ArgeiphontesParams::default();
+    tde.processor.set_value(1);
+    tde.tde_flavor.set_value(2);
+    tde.tde_depth.set_value(0.0);
+    tde.tde_chunk_ms.set_value(140.0);
+    let e = error_at_lag(&quiet, &through(&tde, &quiet), 6720);
+    assert!(e < 1e-6, "TDE at zero depth is off by {e}");
+
+    // Chunks of ever-changing length, none loud enough to touch
+    let dr = ArgeiphontesParams::default();
+    dr.processor.set_value(6);
+    dr.ff_mode.set_value(3);
+    dr.dr_floor_db.set_value(-18.0);
+    dr.dr_chunk_ms.set_value(80.0);
+    let e = error_at_lag(&quiet, &through(&dr, &quiet), 3840);
+    assert!(e < 1e-6, "DR with nothing above its floor is off by {e}");
+}
+
+#[test]
+fn turning_a_chunk_length_does_not_tear_the_sound() {
+    let sig = make_sine_block(96000, 110.0, 48000.0, 0.0);
+    for proc_idx in [1i64, 6, 9] {
+        let params = ArgeiphontesParams::default();
+        params.set_sample_rate(48000.0);
+        params.processor.set_value(proc_idx);
+        params.tde_depth.set_value(0.0);
+        params.dr_prob.set_value(1.0);
+        params.dr_target_pct.set_value(40.0);
+        params.tdc_thresh_db.set_value(0.0);
+        let mut engine = ArgeiphontesEngine::new();
+        let (mut l, mut r) = (vec![0.0_f32; 96000], vec![0.0_f32; 96000]);
+        for (k, at) in (0..96000).step_by(512).enumerate() {
+            let turn = 0.5 + 0.5 * (k as f64 * 0.21).sin();
+            params.tde_chunk_ms.set_value(20.0 + 380.0 * turn);
+            params.dr_chunk_ms.set_value(10.0 + 390.0 * turn);
+            params.tdc_chunk_ms.set_value(5.0 + 195.0 * turn);
+            let end = (at + 512).min(96000);
+            engine.process_block(&sig[at..end], &sig[at..end], &mut l[at..end], &mut r[at..end], &params, None);
+        }
+        let corner = sharpest_corner(&l);
+        assert!(corner < 0.004, "engine {proc_idx}: corner of {corner} while its chunk length turns");
+    }
+}
+
 // ── 3. White-Box [DUMP] DSP Formula Verification Tests ──────────────────────
 
 #[test]

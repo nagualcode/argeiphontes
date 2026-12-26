@@ -12,12 +12,13 @@
 
 use crate::dsp::fastmath::peak_abs;
 use crate::dsp::rng::KatunRng;
-use core::f32::consts::PI;
+use crate::dsp::stream::ChunkStream;
 
 /// [DUMP] Exact Golden Ratio constant from AL 2.0.4 `InitFibonacciErosion`.
 pub const PHI_INV: f64 = 0.618_033_988_749_9;
 
-const MAX_TDE_CHUNK: usize = 32768; // ~680 ms @ 48 kHz
+/// Longest chunk, in seconds.
+const MAX_CHUNK_SECONDS: f32 = 0.400;
 const MAX_SCALES: usize = 24;
 
 pub struct TdeProcessor {
@@ -26,51 +27,53 @@ pub struct TdeProcessor {
     in_r: Vec<f32>,
     out_l: Vec<f32>,
     out_r: Vec<f32>,
-    work_l: Vec<f32>,
-    work_r: Vec<f32>,
-    prev_tail_l: Vec<f32>,
-    prev_tail_r: Vec<f32>,
-    write_pos: usize,
-    read_pos: usize,
-    active_len: usize,
-    ready: bool,
+    work: Vec<f32>,
+    stream: ChunkStream,
+    filled: usize,
+    /// Length of the grain being collected; `0` before the first.
+    grain: usize,
+    /// How many of its first samples the previous grain also heard.
+    overlap: usize,
 }
 
 impl TdeProcessor {
     pub fn new() -> Self {
-        Self {
-            sr: 48000.0,
-            in_l: vec![0.0; MAX_TDE_CHUNK],
-            in_r: vec![0.0; MAX_TDE_CHUNK],
-            out_l: vec![0.0; MAX_TDE_CHUNK],
-            out_r: vec![0.0; MAX_TDE_CHUNK],
-            work_l: vec![0.0; MAX_TDE_CHUNK],
-            work_r: vec![0.0; MAX_TDE_CHUNK],
-            prev_tail_l: vec![0.0; 2048],
-            prev_tail_r: vec![0.0; 2048],
-            write_pos: 0,
-            read_pos: 0,
-            active_len: 4096,
-            ready: false,
-        }
+        let mut engine = Self {
+            sr: 0.0,
+            in_l: Vec::new(),
+            in_r: Vec::new(),
+            out_l: Vec::new(),
+            out_r: Vec::new(),
+            work: Vec::new(),
+            stream: ChunkStream::new(),
+            filled: 0,
+            grain: 0,
+            overlap: 0,
+        };
+        engine.set_sample_rate(48_000.0);
+        engine
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
+        let max = (self.sr * MAX_CHUNK_SECONDS) as usize + 1;
+        for buf in [
+            &mut self.in_l,
+            &mut self.in_r,
+            &mut self.out_l,
+            &mut self.out_r,
+            &mut self.work,
+        ] {
+            buf.resize(max, 0.0);
+        }
+        self.stream.set_capacity(max);
     }
 
     pub fn reset(&mut self) {
-        self.in_l.fill(0.0);
-        self.in_r.fill(0.0);
-        self.out_l.fill(0.0);
-        self.out_r.fill(0.0);
-        self.work_l.fill(0.0);
-        self.work_r.fill(0.0);
-        self.prev_tail_l.fill(0.0);
-        self.prev_tail_r.fill(0.0);
-        self.write_pos = 0;
-        self.read_pos = 0;
-        self.ready = false;
+        self.stream.reset();
+        self.filled = 0;
+        self.grain = 0;
+        self.overlap = 0;
     }
 
     /// Compute the exact `[DUMP]` descending Fibonacci scale lengths.
@@ -216,6 +219,8 @@ impl TdeProcessor {
         }
     }
 
+    /// Grains overlap by a twelfth, and both sides of the overlap erode the same moments of
+    /// the source: at zero depth the seam disappears.
     #[allow(clippy::too_many_arguments)]
     #[inline]
     pub fn process_sample(
@@ -229,78 +234,48 @@ impl TdeProcessor {
         floor_db: f32,
         rng: &mut KatunRng,
     ) -> (f32, f32) {
-        let target_len = ((chunk_ms * 0.001 * self.sr) as usize).clamp(128, MAX_TDE_CHUNK);
-        if !self.ready && self.write_pos == 0 {
-            self.active_len = target_len;
+        if self.grain == 0 {
+            self.plan(chunk_ms);
         }
+        self.in_l[self.filled] = in_l;
+        self.in_r[self.filled] = in_r;
+        self.filled += 1;
 
-        self.in_l[self.write_pos] = in_l;
-        self.in_r[self.write_pos] = in_r;
-
-        let (yl, yr) = if self.ready {
-            (self.out_l[self.read_pos], self.out_r[self.read_pos])
-        } else {
-            // Smooth zero-latency pass while first chunk collects
-            (in_l * 0.5, in_r * 0.5)
-        };
-
-        self.write_pos += 1;
-        if self.ready {
-            self.read_pos = (self.read_pos + 1) % self.active_len.max(1);
-        }
-
-        if self.write_pos >= self.active_len {
-            let n = self.active_len;
+        if self.filled >= self.grain {
+            let n = self.grain;
             let min_len = ((min_ms * 0.001 * self.sr) as usize).clamp(8, n / 2);
             let floor_amp = 10.0_f32.powf(floor_db * 0.05);
-            let xfade = (n / 12).clamp(16, 512).min(self.prev_tail_l.len());
-
-            // Save end of previous output frame for smooth boundary crossfade [DESIGN]
-            if self.ready {
-                for i in 0..xfade {
-                    let src_idx = n.saturating_sub(xfade) + i;
-                    self.prev_tail_l[i] = self.out_l[src_idx];
-                    self.prev_tail_r[i] = self.out_r[src_idx];
-                }
+            let depth = depth.clamp(0.0, 1.0);
+            for (src, dst) in [(&self.in_l, &mut self.out_l), (&self.in_r, &mut self.out_r)] {
+                Self::erode_channel(
+                    &src[..n],
+                    &mut dst[..n],
+                    &mut self.work[..n],
+                    min_len,
+                    flavor,
+                    depth,
+                    floor_amp,
+                    rng,
+                );
             }
-
-            Self::erode_channel(
-                &self.in_l[..n],
-                &mut self.out_l[..n],
-                &mut self.work_l[..n],
-                min_len,
-                flavor,
-                depth.clamp(0.0, 1.0),
-                floor_amp,
-                rng,
-            );
-            Self::erode_channel(
-                &self.in_r[..n],
-                &mut self.out_r[..n],
-                &mut self.work_r[..n],
-                min_len,
-                flavor,
-                depth.clamp(0.0, 1.0),
-                floor_amp,
-                rng,
-            );
-
-            // Half-cosine crossfade across chunk boundary to prevent hard step clicks
-            if self.ready {
-                for i in 0..xfade {
-                    let t = 0.5 - 0.5 * (PI * i as f32 / xfade as f32).cos();
-                    self.out_l[i] = self.prev_tail_l[i] * (1.0 - t) + self.out_l[i] * t;
-                    self.out_r[i] = self.prev_tail_r[i] * (1.0 - t) + self.out_r[i] * t;
-                }
-            }
-
-            self.write_pos = 0;
-            self.read_pos = 0;
-            self.active_len = target_len;
-            self.ready = true;
+            let keep = (n / 12).clamp(16, 512);
+            self.stream.lay(&self.out_l[..n], &self.out_r[..n], self.overlap, keep);
+            self.in_l.copy_within(n - keep..n, 0);
+            self.in_r.copy_within(n - keep..n, 0);
+            self.filled = keep;
+            self.plan(chunk_ms);
+            self.overlap = keep.min(self.grain / 2);
         }
 
-        (yl, yr)
+        // Half-level pass while the first chunk collects
+        self.stream.hear((in_l * 0.5, in_r * 0.5))
+    }
+
+    /// Choose the length of the grain that starts now.
+    fn plan(&mut self, chunk_ms: f32) {
+        let len = ((chunk_ms * 0.001 * self.sr) as usize).clamp(128, self.in_l.len());
+        self.stream.set_lag(len);
+        self.grain = len.min(self.stream.lag());
     }
 }
 

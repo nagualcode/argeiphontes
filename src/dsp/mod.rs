@@ -22,6 +22,7 @@ pub mod md;
 pub mod odranoel;
 pub mod rng;
 pub mod rpy;
+pub mod stream;
 pub mod tdc;
 pub mod tde;
 pub mod tdm;
