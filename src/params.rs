@@ -9,6 +9,8 @@
 
 use truce::prelude::*;
 
+use crate::dsp::Shared;
+
 pub const NUM_PROCESSORS: usize = 16;
 
 pub const PROCESSOR_CODES: [&str; NUM_PROCESSORS] = [
@@ -511,4 +513,8 @@ pub struct ArgeiphontesParams {
 
     #[param(name = "DST Opaque", default = true)]
     pub dst_opaque: BoolParam,
+
+    /// This instance's drawn Floating Function, preset label and meters.
+    #[persist = "shared"]
+    pub shared: Shared,
 }

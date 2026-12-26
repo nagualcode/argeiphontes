@@ -12,8 +12,15 @@
 
 use crate::dsp::rng::KatunRng;
 
-#[derive(Default)]
+/// Samples of digital silence at both inputs before the output is allowed to close.
+const QUIET_HOLD: u32 = 512;
+
 struct VkChannel {
+    /// Samples since either input last moved.
+    quiet: u32,
+    /// `1` while there is sound. The folder turns silence into a constant, and the interleave
+    /// turns that constant into a loud tone at half the sample rate: this shuts it off.
+    gate: f32,
     prev_out: i32,
     prev_a: i32,
     prev_b: i32,
@@ -22,15 +29,25 @@ struct VkChannel {
     dc_y: f32,
 }
 
+impl Default for VkChannel {
+    fn default() -> Self {
+        Self {
+            quiet: 0,
+            gate: 1.0,
+            prev_out: 0,
+            prev_a: 0,
+            prev_b: 0,
+            sample_idx: 0,
+            dc_x: 0.0,
+            dc_y: 0.0,
+        }
+    }
+}
+
 impl VkChannel {
     #[inline]
     fn reset(&mut self) {
-        self.prev_out = 0;
-        self.prev_a = 0;
-        self.prev_b = 0;
-        self.sample_idx = 0;
-        self.dc_x = 0.0;
-        self.dc_y = 0.0;
+        *self = Self::default();
     }
 
     /// [DUMP] Exact AL 1.004 `SignedSmapleToDouble_RangeOneToOneThousand`:
@@ -84,6 +101,20 @@ impl VkChannel {
             self.prev_out = 0;
             self.sample_idx = self.sample_idx.wrapping_add(1);
             return 0.0;
+        }
+        if a.abs().max(b.abs()) > 1 {
+            self.quiet = 0;
+            self.gate = (self.gate + 0.02).min(1.0);
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+            if self.quiet > QUIET_HOLD {
+                self.gate *= 0.99;
+                if self.gate < 1e-4 {
+                    self.gate = 0.0;
+                    (self.prev_out, self.dc_x, self.dc_y) = (0, 0.0, 0.0);
+                    return 0.0;
+                }
+            }
         }
         let raw_rm = (a * b) >> 15;
 
@@ -150,7 +181,7 @@ impl VkChannel {
         let dc_out = raw - self.dc_x + 0.996 * self.dc_y;
         self.dc_x = raw;
         self.dc_y = dc_out;
-        dc_out.clamp(-1.0, 1.0)
+        dc_out.clamp(-1.0, 1.0) * self.gate
     }
 }
 

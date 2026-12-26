@@ -234,6 +234,12 @@ impl DyFmProcessor {
         self.audio_env = 0.0;
     }
 
+    /// Stop every voice at once, keeping pedal and wheel where they are.
+    pub fn reset_voices(&mut self) {
+        self.voices = [DyFmVoice::default(); NUM_DYFM_VOICES];
+        self.last_midi_note = None;
+    }
+
     #[inline]
     pub fn note_on(&mut self, midi_note: u8, velocity: f32) {
         self.voice_clock = self.voice_clock.wrapping_add(1);
@@ -273,18 +279,18 @@ impl DyFmProcessor {
         });
 
         let v = &mut self.voices[idx];
-        let keep_phase = v.active && v.note == midi_note;
+        // A voice taken over from another note keeps its phases and level, so the pitch
+        // changes hands without a click; only a resting voice starts from zero.
+        if !v.active {
+            v.osc = FmPair::default();
+            v.env = 0.0;
+        }
         v.active = true;
         v.gate = true;
         v.sustained = false;
         v.note = midi_note;
         v.velocity = vel;
         v.age = self.voice_clock;
-        if !keep_phase {
-            v.osc = FmPair::default();
-            // Small floor avoids hard restart pop on stolen voice
-            v.env = v.env.min(0.05);
-        }
     }
 
     #[inline]

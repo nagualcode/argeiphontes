@@ -4,19 +4,23 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use truce::prelude::*;
 use truce_core::PluginRuntime;
+use truce_core::events::{Event, EventBody, EventList};
+use truce_core::state::{restore_plugin, snapshot_plugin};
+use truce_test::BlockRunner;
 
 use crate::dsp::addycyon::{JUST_INTONATION_RATIOS, eval_al5_wave, interp_4way};
 use crate::dsp::ccc::calc_differential;
 use crate::dsp::distorquere::{foldback, sixteensweet_sample};
 use crate::dsp::dsv::{ChamberlinSvf, SvfBank};
-use crate::dsp::dyfm::DyFmProcessor;
+use crate::dsp::dyfm::{DyFmProcessor, DyFmSettings};
 use crate::dsp::er::chunk_ring_overlap_sample;
 use crate::dsp::fastmath;
 use crate::dsp::fft::{MAX_FFT_SIZE, Radix2Fft};
-use crate::dsp::floating_fn::{FfMode, FloatingFunctionBank, eval_quereechungke};
+use crate::dsp::floating_fn::{FF_KNOTS, FfMode, FfPresetShape, FloatingFunctionBank, eval_quereechungke};
 use crate::dsp::iching::hexagram;
 use crate::dsp::lq::LqProcessor;
 use crate::dsp::rng::KatunRng;
@@ -80,6 +84,37 @@ fn state_round_trips_and_survives_garbage() {
     // Must survive corrupt state bytes without panicking
     let garbage = [0xFFu8, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x19, 0x97, 0x20, 0x04];
     let _ = p2.load_state(&garbage);
+}
+
+#[test]
+fn a_project_reopens_with_the_drawn_curve_and_the_preset_name() {
+    let mut saved = <crate::Plugin as PluginExport>::create();
+    saved.init();
+    let shared = &saved.params().shared;
+    for i in 0..FF_KNOTS {
+        shared.ff.set_knot(i, i as f32 / 63.0);
+    }
+    shared.preset.store(7, Ordering::Relaxed);
+    let bytes = snapshot_plugin(&saved);
+
+    let mut reopened = <crate::Plugin as PluginExport>::create();
+    reopened.init();
+    restore_plugin(&mut reopened, &bytes).expect("restore");
+    let back = &reopened.params().shared;
+    for i in 0..FF_KNOTS {
+        assert_eq!(back.ff.get_knot(i), i as f32 / 63.0, "knot {i}");
+    }
+    assert_eq!(back.preset.load(Ordering::Relaxed), 7);
+}
+
+#[test]
+fn two_instances_do_not_draw_on_each_other() {
+    let a = <crate::Plugin as PluginExport>::create();
+    let b = <crate::Plugin as PluginExport>::create();
+    let before = b.params().shared.ff.snapshot();
+    a.params().shared.ff.load_preset(FfPresetShape::Sawtooth);
+    assert_ne!(a.params().shared.ff.snapshot(), before);
+    assert_eq!(b.params().shared.ff.snapshot(), before);
 }
 
 // ── 2. Audio Safety & Real-Time Allocation Gates ────────────────────────────
@@ -161,6 +196,195 @@ fn panic_silences_everything_at_once() {
     for &s in out_l.iter().chain(out_r.iter()) {
         assert_eq!(s, 0.0, "panic must silence immediately");
     }
+}
+
+#[test]
+fn after_a_panic_the_sound_comes_back() {
+    let params = ArgeiphontesParams::default();
+    params.processor.set_value(11);
+    let sig = make_sine_block(512, 220.0, 48000.0, 0.0);
+    let (mut out_l, mut out_r) = (vec![0.0_f32; 512], vec![0.0_f32; 512]);
+    let mut energy = |engine: &mut ArgeiphontesEngine, blocks: usize| {
+        let mut e = 0.0_f32;
+        for _ in 0..blocks {
+            engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+            e += out_l.iter().map(|x| x * x).sum::<f32>();
+        }
+        e
+    };
+    let mut engine = ArgeiphontesEngine::new();
+    assert!(energy(&mut engine, 8) > 1.0);
+    // Hosts send All Sound Off (CC 120) on every stop: an insert must not stay mute after it
+    engine.panic();
+    assert_eq!(energy(&mut engine, 10), 0.0, "150 ms of nothing at all");
+    assert!(energy(&mut engine, 20) > 1.0, "the sound must return by itself");
+    // The switch panics on both flips, and leaving it on does not mute either
+    for side in [true, false] {
+        params.panic.set_value(side);
+        assert_eq!(energy(&mut engine, 10), 0.0);
+        assert!(energy(&mut engine, 20) > 1.0, "still mute with the switch at {side}");
+    }
+}
+
+/// Largest sample-to-sample bend (second difference): what a click is made of.
+fn sharpest_corner(x: &[f32]) -> f32 {
+    x.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn moving_the_mix_and_output_does_not_click() {
+    let params = ArgeiphontesParams::default();
+    params.set_sample_rate(48000.0);
+    params.processor.set_value(8);
+    params.rpy_thresh.set_value(1.0); // RPY far above the signal: a straight wire
+    params.snap_smoothers();
+    let mut engine = ArgeiphontesEngine::new();
+    let sig = make_sine_block(48000, 220.0, 48000.0, 0.0);
+    let (mut l, mut r) = (vec![0.0_f32; 48000], vec![0.0_f32; 48000]);
+    for (k, at) in (0..48000).step_by(480).enumerate() {
+        // A host moving two controls in steps, every 10 ms
+        params.output_gain.set_value(if k % 2 == 0 { 0.0 } else { -12.0 });
+        params.mix.set_value(if k % 3 == 0 { 100.0 } else { 20.0 });
+        engine.process_block(&sig[at..at + 480], &sig[at..at + 480], &mut l[at..at + 480], &mut r[at..at + 480], &params, None);
+    }
+    let still = sharpest_corner(&sig);
+    let moving = sharpest_corner(&l);
+    assert!(moving < still + 0.006, "corner {moving} against {still} at rest");
+}
+
+#[test]
+fn swapping_engines_does_not_click() {
+    let params = ArgeiphontesParams::default();
+    params.set_sample_rate(48000.0);
+    params.mix.set_value(100.0);
+    let sig = make_sine_block(48000, 110.0, 48000.0, 0.0);
+    let (mut l, mut r) = (vec![0.0_f32; 48000], vec![0.0_f32; 48000]);
+    let mut engine = ArgeiphontesEngine::new();
+    // Between two engines that are smooth by themselves
+    for (k, at) in (0..48000).step_by(512).enumerate() {
+        params.processor.set_value(if (k / 12) % 2 == 0 { 11 } else { 13 });
+        let end = (at + 512).min(48000);
+        engine.process_block(&sig[at..end], &sig[at..end], &mut l[at..end], &mut r[at..end], &params, None);
+    }
+    let corner = sharpest_corner(&l[4800..]);
+    assert!(corner < 0.02, "corner of {corner} while swapping");
+}
+
+#[test]
+fn taking_over_a_voice_does_not_click() {
+    let mut dyfm = DyFmProcessor::new();
+    let s = DyFmSettings {
+        mode: 2,
+        carrier_oct: 5.0,
+        mod_ratio: 1.0,
+        index: 0.0,
+        wave: 0,
+        tuning: 0,
+        exp_fm: false,
+        drone: false,
+        attack_ms: 20.0,
+        release_ms: 200.0,
+    };
+    let ff = [0.5_f32; 64];
+    let mut out = Vec::new();
+    let mut render = |dyfm: &mut DyFmProcessor, slices: usize| {
+        for _ in 0..slices {
+            let (mut l, mut r) = ([0.0_f32; 64], [0.0_f32; 64]);
+            dyfm.render_poly((&mut l, &mut r), &ff, &s);
+            out.extend_from_slice(&l);
+        }
+        core::mem::take(&mut out)
+    };
+    for note in 40..48 {
+        dyfm.note_on(note, 0.5);
+    }
+    render(&mut dyfm, 100);
+    let held = sharpest_corner(&render(&mut dyfm, 100));
+    dyfm.note_on(50, 0.5); // the ninth
+    let stolen = sharpest_corner(&render(&mut dyfm, 20));
+    assert!(stolen < held * 1.8, "corner {stolen} on the steal against {held} held");
+}
+
+#[test]
+fn notes_start_on_their_sample() {
+    let params = ArgeiphontesParams::default();
+    params.processor.set_value(0);
+    params.dyfm_mode.set_value(2);
+    params.dyfm_attack_ms.set_value(1.0);
+    params.snap_smoothers();
+    let mut runner = BlockRunner::<crate::ArgeiphontesLyre>::new(&params).sample_rate(48000.0);
+    let zeros = vec![0.0_f32; 512];
+    let mut events = EventList::with_capacity(4);
+    events.push(Event {
+        sample_offset: 300,
+        port: 0,
+        body: EventBody::NoteOn { group: 0, channel: 0, note: 69, velocity: 100 },
+    });
+    let out = runner.run(&params, &[&zeros, &zeros], &events);
+    let first = out.audio[0].iter().position(|s| s.abs() > 1e-6).expect("note is silent");
+    assert!((300..308).contains(&first), "note played at 300 sounded at {first}");
+}
+
+#[test]
+fn the_same_hexagram_throws_the_same_dice() {
+    let sig = make_sine_block(24000, 220.0, 48000.0, 0.0);
+    for proc_idx in [1i64, 5, 10, 14] {
+        for hex in [1i64, 23] {
+            let params = ArgeiphontesParams::default();
+            params.processor.set_value(proc_idx);
+            params.iching_hex.set_value(hex);
+            let mut engine = ArgeiphontesEngine::new();
+            let mut bounce = || {
+                let (mut l, mut r) = (vec![0.0_f32; 24000], vec![0.0_f32; 24000]);
+                engine.reset();
+                engine.process_block(&sig, &sig, &mut l, &mut r, &params, None);
+                l
+            };
+            assert_eq!(bounce(), bounce(), "two bounces differ: engine {proc_idx}, hexagram {hex}");
+        }
+    }
+}
+
+#[test]
+fn a_time_in_ms_is_the_same_time_at_any_rate() {
+    // Longest Odranoel echo, heard as the first thing an impulse gives back
+    for sr in [44100.0_f32, 48000.0, 96000.0, 192_000.0] {
+        let params = ArgeiphontesParams::default();
+        params.processor.set_value(13);
+        params.odr_topo.set_value(0);
+        params.odr_length_ms.set_value(240.0);
+        params.odr_fc_hz.set_value(12000.0);
+        params.snap_smoothers();
+        let mut engine = ArgeiphontesEngine::new();
+        engine.set_sample_rate(sr);
+        let n = (sr * 0.5) as usize;
+        let mut sig = vec![0.0_f32; n];
+        sig[0] = 0.9;
+        let (mut l, mut r) = (vec![0.0_f32; n], vec![0.0_f32; n]);
+        engine.process_block(&sig, &sig, &mut l, &mut r, &params, None);
+        let ms = l.iter().position(|s| s.abs() > 1e-3).expect("no echo") as f32 / sr * 1000.0;
+        assert!((ms - 240.0).abs() < 1.0, "{ms} ms at {sr} Hz");
+    }
+}
+
+#[test]
+fn echoes_are_announced_as_a_tail() {
+    let params = ArgeiphontesParams::default();
+    let sig = make_sine_block(512, 220.0, 48000.0, 0.0);
+    let (mut l, mut r) = (vec![0.0_f32; 512], vec![0.0_f32; 512]);
+    let mut engine = ArgeiphontesEngine::new();
+    params.processor.set_value(13);
+    params.odr_length_ms.set_value(240.0);
+    params.odr_reduction.set_value(88.0);
+    engine.process_block(&sig, &sig, &mut l, &mut r, &params, None);
+    assert!(engine.tail_samples() > 48000 * 20, "a host may cut an 88% echo short");
+    params.odr_reduction.set_value(30.0);
+    engine.process_block(&sig, &sig, &mut l, &mut r, &params, None);
+    assert!((48000 * 3..48000 * 12).contains(&engine.tail_samples()), "{}", engine.tail_samples());
+    params.processor.set_value(1);
+    engine.reset();
+    engine.process_block(&sig, &sig, &mut l, &mut r, &params, None);
+    assert!((48000..48000 * 5).contains(&engine.tail_samples()));
 }
 
 #[test]
@@ -323,6 +547,20 @@ fn silence_sleeps_and_wakes_on_audio() {
     }
     assert!(!engine.is_sleeping(), "engine must wake on audio");
     assert!(energy > 0.5, "engine must output audio after waking");
+
+    // No engine keeps the processor busy for nothing (Odranoel sings to itself above ~55%)
+    params.odr_reduction.set_value(40.0);
+    for proc_idx in 0..NUM_PROCESSORS {
+        params.processor.set_value(proc_idx as i64);
+        engine.reset();
+        for _ in 0..8 {
+            engine.process_block(&sig, &sig, &mut out_l, &mut out_r, &params, None);
+        }
+        for _ in 0..1500 {
+            engine.process_block(&zeros, &zeros, &mut out_l, &mut out_r, &params, None);
+        }
+        assert!(engine.is_sleeping(), "engine {proc_idx} never falls asleep");
+    }
 }
 
 #[test]
@@ -826,7 +1064,9 @@ fn write_rgba_png(path: &Path, rgba: &[u8], width: u32, height: u32) {
 #[ignore]
 fn screenshots() {
     let plugin = <crate::Plugin as PluginExport>::create();
-    apply_preset(plugin.params(), &FACTORY_PRESETS[0], Some(&crate::shared_telemetry().ff));
+    let shared = plugin.params().shared.clone();
+    apply_preset(plugin.params(), &FACTORY_PRESETS[0], Some(&shared.ff));
+    shared.preset.store(0, Ordering::Relaxed);
     // Feed a short audio burst so the live oscilloscope displays an authentic eroded waveform!
     let mut engine = ArgeiphontesEngine::new();
     engine.set_sample_rate(48000.0);
@@ -840,13 +1080,13 @@ fn screenshots() {
             &mut out_l,
             &mut out_r,
             plugin.params(),
-            Some(crate::shared_telemetry()),
+            Some(&shared),
         );
     }
 
     let params_arc = plugin.params_arc();
     let params_dyn: Arc<dyn Params> = Arc::clone(&params_arc) as Arc<dyn Params>;
-    let mut ed = crate::ui::create_editor(params_arc, Arc::clone(crate::shared_telemetry()));
+    let mut ed = crate::ui::create_editor(params_arc);
     let (rgba, w, h) = ed.screenshot(Arc::clone(&params_dyn)).expect("screenshot failed");
     write_rgba_png(Path::new("docs/screenshot.png"), &rgba, w, h);
 
@@ -876,10 +1116,12 @@ fn screenshots() {
 #[ignore]
 fn screenshot_sizes() {
     let plugin = <crate::Plugin as PluginExport>::create();
-    apply_preset(plugin.params(), &FACTORY_PRESETS[0], Some(&crate::shared_telemetry().ff));
+    let shared = plugin.params().shared.clone();
+    apply_preset(plugin.params(), &FACTORY_PRESETS[0], Some(&shared.ff));
+    shared.preset.store(0, Ordering::Relaxed);
     let params_arc = plugin.params_arc();
     let params_dyn: Arc<dyn Params> = Arc::clone(&params_arc) as Arc<dyn Params>;
-    let mut ed = crate::ui::create_editor(params_arc, Arc::clone(crate::shared_telemetry()));
+    let mut ed = crate::ui::create_editor(params_arc);
 
     let cases: &[(&str, u32, u32)] = &[
         ("wide_default_980x600", 980, 600),

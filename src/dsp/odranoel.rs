@@ -18,10 +18,10 @@ use crate::dsp::dsv::SvfBank;
 
 const NUM_ECHOES: usize = 7;
 const LANES: usize = 2 * NUM_ECHOES;
-/// Up to ~0.75 s per echo cell @ 48 kHz (or ~0.19 s @ 192 kHz), pre-allocated once.
-const MAX_CELL_DELAY: usize = 36_000;
+/// Longest echo cell, in seconds (240 ms times the largest prime ratio, with room to spare).
+const MAX_CELL_SECONDS: f32 = 0.750;
 /// Damping of every in-loop filter.
-const LOOP_Q: f32 = 0.55;
+pub const LOOP_Q: f32 = 0.55;
 
 /// Coprime prime-derived length ratios honoring `OdranoelChushin::euclidselements::` (`PrimeA/B/C`) `[DUMP]`.
 const PRIME_RATIOS_L: [f32; NUM_ECHOES] = [1.000, 1.193, 1.417, 1.691, 2.011, 2.389, 2.833];
@@ -56,8 +56,9 @@ struct Tuning {
 
 pub struct OdranoelProcessor {
     sr: f32,
-    /// One ring per lane, `MAX_CELL_DELAY` apart, all sharing `write`.
+    /// One ring of `cell_len` samples per lane, end to end, all sharing `write`.
     ring: Vec<f32>,
+    cell_len: usize,
     /// How much of each ring holds sound from this performance; older samples read as silence.
     filled: [usize; LANES],
     write: usize,
@@ -67,18 +68,23 @@ pub struct OdranoelProcessor {
 
 impl OdranoelProcessor {
     pub fn new() -> Self {
-        Self {
-            sr: 48000.0,
-            ring: vec![0.0; LANES * MAX_CELL_DELAY],
+        let mut engine = Self {
+            sr: 0.0,
+            ring: Vec::new(),
+            cell_len: 0,
             filled: [0; LANES],
             write: 0,
             lp: [0.0; LANES],
             bp: [0.0; LANES],
-        }
+        };
+        engine.set_sample_rate(48_000.0);
+        engine
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
+        self.cell_len = (self.sr * MAX_CELL_SECONDS) as usize;
+        self.ring.resize(LANES * self.cell_len, 0.0);
     }
 
     pub fn reset(&mut self) {
@@ -100,9 +106,9 @@ impl OdranoelProcessor {
         let mut f = [0.0_f32; N];
         for k in 0..N {
             let d = t.delay[at + k];
-            let read = if self.write >= d { self.write - d } else { self.write + MAX_CELL_DELAY - d };
+            let read = if self.write >= d { self.write - d } else { self.write + self.cell_len - d };
             if d <= self.filled[at + k] {
-                heard[k] = self.ring[(at + k) * MAX_CELL_DELAY + read];
+                heard[k] = self.ring[(at + k) * self.cell_len + read];
             }
             let fc = (fc_mod * t.fc_scale[at + k]).max(t.fc_floor);
             f[k] = (core::f32::consts::TAU * fc / t.ticks_per_s).clamp(0.0005, 1.45);
@@ -116,12 +122,12 @@ impl OdranoelProcessor {
             out[k] = (y[k] * t.gain[at + k]).clamp(-2.0, 2.0);
             // Exact feedback write `buf[0] = input + y` with soft-saturation safety
             let fb_in = input[k] + out[k];
-            self.ring[(at + k) * MAX_CELL_DELAY + self.write] = if fb_in.abs() > 1.25 {
+            self.ring[(at + k) * self.cell_len + self.write] = if fb_in.abs() > 1.25 {
                 1.25 * (fb_in * 0.8).tanh()
             } else {
                 fb_in
             };
-            self.filled[at + k] = (self.filled[at + k] + 1).min(MAX_CELL_DELAY);
+            self.filled[at + k] = (self.filled[at + k] + 1).min(self.cell_len);
         }
         out
     }
@@ -136,7 +142,7 @@ impl OdranoelProcessor {
     ) {
         let n = in_l.len();
         let (in_r, out_l, out_r, ff) = (&in_r[..n], &mut out_l[..n], &mut out_r[..n], &ff[..n]);
-        let base_samps = (s.length_ms * 0.001 * self.sr).clamp(16.0, 12_000.0);
+        let base_samps = (s.length_ms * 0.001 * self.sr).clamp(16.0, self.sr * 0.25);
         let sep = (s.separation_pct * 0.01).clamp(0.0, 1.0);
         let red = (s.reduction_pct * 0.01).clamp(0.05, 0.88);
 
@@ -169,7 +175,7 @@ impl OdranoelProcessor {
                 let right = if ch == 0 { PRIME_RATIOS_L[c] } else { PRIME_RATIOS_R[c] };
                 let ratio = PRIME_RATIOS_L[c] * (1.0 - sep) + right * sep;
                 let k = 2 * c + ch;
-                t.delay[k] = ((base_samps * ratio) as usize).clamp(16, MAX_CELL_DELAY - 2);
+                t.delay[k] = ((base_samps * ratio) as usize).clamp(16, self.cell_len - 2);
                 t.gain[k] = red * gains[c];
                 t.fc_scale[k] = scales[c];
                 if c >= cells {
@@ -221,7 +227,7 @@ impl OdranoelProcessor {
                     })
                 }
             };
-            self.write = if self.write + 1 == MAX_CELL_DELAY { 0 } else { self.write + 1 };
+            self.write = if self.write + 1 == self.cell_len { 0 } else { self.write + 1 };
             out_l[i] = y[0].clamp(-1.8, 1.8);
             out_r[i] = y[1].clamp(-1.8, 1.8);
         }

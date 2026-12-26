@@ -10,19 +10,14 @@ pub mod ui;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use truce::prelude::*;
 
 use crate::denormals::NoDenormals;
-use crate::dsp::{ArgeiphontesEngine, UiTelemetry};
+use crate::dsp::ArgeiphontesEngine;
 use crate::params::ArgeiphontesParams;
 
 const CHUNK_SIZE: usize = 512;
-
-pub fn shared_telemetry() -> &'static Arc<UiTelemetry> {
-    static TELEMETRY: OnceLock<Arc<UiTelemetry>> = OnceLock::new();
-    TELEMETRY.get_or_init(|| Arc::new(UiTelemetry::new()))
-}
 
 pub struct ArgeiphontesLyre {
     pub engine: ArgeiphontesEngine,
@@ -40,6 +35,24 @@ impl Default for ArgeiphontesLyre {
             in_r: [0.0; CHUNK_SIZE],
             out_l: [0.0; CHUNK_SIZE],
             out_r: [0.0; CHUNK_SIZE],
+        }
+    }
+}
+
+impl ArgeiphontesLyre {
+    /// 8-voice DyFM, LQ operator keys, Sustain, Pitch Bend, All Sound Off, All Notes Off.
+    #[inline]
+    fn dispatch(&mut self, event: &EventBody, params: &ArgeiphontesParams) {
+        match *event {
+            EventBody::NoteOn { note, velocity, .. } if velocity > 0 => {
+                self.engine.handle_note_on(note, velocity as f32 / 127.0, params);
+            }
+            EventBody::NoteOn { note, .. } | EventBody::NoteOff { note, .. } => self.engine.handle_note_off(note),
+            EventBody::PitchBend { value, .. } => self.engine.handle_pitch_bend(value),
+            EventBody::ControlChange { cc: 64, value, .. } => self.engine.handle_sustain(value >= 64),
+            EventBody::ControlChange { cc: 120, .. } => self.engine.panic(),
+            EventBody::ControlChange { cc: 123, .. } => self.engine.handle_all_notes_off(),
+            _ => {}
         }
     }
 }
@@ -62,44 +75,18 @@ impl PluginLogic for ArgeiphontesLyre {
     ) -> ProcessStatus {
         let _guard = NoDenormals::new();
 
-        // Dispatch incoming MIDI events (8-voice DyFM, LQ operator triggers, Sustain, PitchBend, CC 120 Panic)
-        for ev in events.iter() {
-            match ev.body {
-                EventBody::NoteOn { note, velocity, .. } => {
-                    if velocity > 0 {
-                        state.engine.handle_note_on(note, velocity as f32 / 127.0, params);
-                    } else {
-                        state.engine.handle_note_off(note);
-                    }
-                }
-                EventBody::NoteOff { note, .. } => state.engine.handle_note_off(note),
-                EventBody::PitchBend { value, .. } => state.engine.handle_pitch_bend(value),
-                EventBody::ControlChange { cc: 64, value, .. } => {
-                    state.engine.handle_sustain(value >= 64);
-                }
-                EventBody::ControlChange { cc: 120, .. } => {
-                    // MIDI CC 120: All Sound Off -> instant Panic
-                    state.engine.trigger_midi_panic();
-                }
-                EventBody::ControlChange { cc: 123, .. } => {
-                    // MIDI CC 123: All Notes Off
-                    state.engine.handle_all_notes_off();
-                }
-                _ => {}
-            }
-        }
-
         let total = buffer.num_samples();
         let channels = buffer.channels();
-        if total == 0 || channels == 0 {
-            return ProcessStatus::Normal;
-        }
-
-        let telemetry = shared_telemetry();
-        let mut offset = 0;
+        let mut offset = if channels == 0 { total } else { 0 };
+        let mut events = events.iter().peekable();
 
         while offset < total {
-            let chunk = (total - offset).min(CHUNK_SIZE);
+            // Notes start on the sample they were played, not at the top of the buffer
+            while let Some(ev) = events.next_if(|ev| ev.sample_offset as usize <= offset) {
+                state.dispatch(&ev.body, params);
+            }
+            let next_event = events.peek().map_or(total, |ev| (ev.sample_offset as usize).min(total));
+            let chunk = (next_event - offset).min(CHUNK_SIZE);
 
             {
                 let (in0, _) = buffer.io(0);
@@ -118,7 +105,7 @@ impl PluginLogic for ArgeiphontesLyre {
                 &mut state.out_l[..chunk],
                 &mut state.out_r[..chunk],
                 params,
-                Some(telemetry),
+                Some(&params.shared),
             );
 
             {
@@ -132,12 +119,19 @@ impl PluginLogic for ArgeiphontesLyre {
 
             offset += chunk;
         }
+        for ev in events {
+            state.dispatch(&ev.body, params);
+        }
 
         ProcessStatus::Normal
     }
 
+    fn tail(state: &Self::DspState) -> u32 {
+        state.engine.tail_samples()
+    }
+
     fn editor(params: Arc<ArgeiphontesParams>) -> Box<dyn Editor> {
-        ui::create_editor(params, Arc::clone(shared_telemetry()))
+        ui::create_editor(params)
     }
 }
 

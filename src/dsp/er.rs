@@ -12,8 +12,8 @@ use crate::dsp::floating_fn::{FfMode, eval_quereechungke};
 use crate::dsp::rng::KatunRng;
 use crate::dsp::windows::chunk_fade_in_out;
 
-const MAX_ER_CHUNK: usize = 32768;
-const OUT_RING_LEN: usize = 65536;
+/// Longest chunk, in seconds.
+const MAX_CHUNK_SECONDS: f32 = 0.600;
 
 /// Exact `[DUMP]` AL 2.0.4 `ChunkRingOverlap` (`0x00016968`) sample combiner!
 #[inline]
@@ -42,22 +42,29 @@ pub struct ErProcessor {
 
 impl ErProcessor {
     pub fn new() -> Self {
-        Self {
-            sr: 48000.0,
-            out_l: vec![0.0; OUT_RING_LEN],
-            out_r: vec![0.0; OUT_RING_LEN],
-            grain_l: vec![0.0; MAX_ER_CHUNK],
-            grain_r: vec![0.0; MAX_ER_CHUNK],
+        let mut engine = Self {
+            sr: 0.0,
+            out_l: Vec::new(),
+            out_r: Vec::new(),
+            grain_l: Vec::new(),
+            grain_r: Vec::new(),
             read_pos: 0,
             next_emit_pos: 0,
             samples_until_emit: 0,
             seq_offset: 0,
             goat_state: 0.5,
-        }
+        };
+        engine.set_sample_rate(48_000.0);
+        engine
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
+        let chunk = (self.sr * MAX_CHUNK_SECONDS) as usize + 128;
+        self.grain_l.resize(chunk, 0.0);
+        self.grain_r.resize(chunk, 0.0);
+        self.out_l.resize(2 * chunk, 0.0);
+        self.out_r.resize(2 * chunk, 0.0);
     }
 
     pub fn reset(&mut self) {
@@ -89,6 +96,7 @@ impl ErProcessor {
         ff_val: f32,
         rng: &mut KatunRng,
     ) -> (f32, f32) {
+        let ring = self.out_l.len();
         if self.samples_until_emit == 0 {
             let max_hist = hist_l.len().min(hist_r.len());
             let eff_ms = eval_quereechungke(
@@ -100,7 +108,7 @@ impl ErProcessor {
                 &mut self.goat_state,
                 rng,
             );
-            let desired_len = ((eff_ms * 0.001 * self.sr) as usize).clamp(128, MAX_ER_CHUNK.min(max_hist / 2));
+            let desired_len = ((eff_ms * 0.001 * self.sr) as usize).clamp(128, self.grain_l.len().min(max_hist / 2));
             let avail = hist_filled.clamp(128, max_hist);
             let chunk_len = desired_len.min(avail).max(64);
             let fade_len = ((chunk_len as f32 * fade_pct * 0.01) as usize).clamp(4, chunk_len / 2);
@@ -139,7 +147,7 @@ impl ErProcessor {
 
             // Write grain into output ring using Additive or exact Ring-Mod Overload [DUMP]
             for i in 0..chunk_len {
-                let dst = (self.next_emit_pos + i) % OUT_RING_LEN;
+                let dst = (self.next_emit_pos + i) % ring;
                 let existing_l = self.out_l[dst];
                 let existing_r = self.out_r[dst];
                 if ring_overlap && i < overlap_len && (existing_l.abs() > 1e-6 || existing_r.abs() > 1e-6) {
@@ -152,7 +160,7 @@ impl ErProcessor {
                 }
             }
 
-            self.next_emit_pos = (self.next_emit_pos + hop) % OUT_RING_LEN;
+            self.next_emit_pos = (self.next_emit_pos + hop) % ring;
             self.samples_until_emit = hop;
         }
 
@@ -160,7 +168,7 @@ impl ErProcessor {
         let yr = self.out_r[self.read_pos];
         self.out_l[self.read_pos] = 0.0;
         self.out_r[self.read_pos] = 0.0;
-        self.read_pos = (self.read_pos + 1) % OUT_RING_LEN;
+        self.read_pos = (self.read_pos + 1) % ring;
         self.samples_until_emit = self.samples_until_emit.saturating_sub(1);
         (yl, yr)
     }

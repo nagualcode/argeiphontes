@@ -12,8 +12,8 @@ use crate::dsp::floating_fn::{FfMode, eval_quereechungke};
 use crate::dsp::rng::KatunRng;
 use crate::dsp::windows::chunk_fade_in_out;
 
-const MAX_LQ_GRAIN: usize = 16384;
-const OUT_RING_LEN: usize = 32768;
+/// Longest grain, in seconds.
+const MAX_GRAIN_SECONDS: f32 = 0.320;
 
 pub struct LqProcessor {
     sr: f32,
@@ -32,34 +32,49 @@ pub struct LqProcessor {
     goat_state: f32,
     /// Last executed operator (0..=20) for UI telemetry
     pub last_operator: usize,
-    /// Optional MIDI-triggered operator override (`Some(0..=20)`)
-    midi_op_override: Option<usize>,
+    /// The MIDI key now choosing the operator, if any
+    held_key: Option<u8>,
 }
 
 impl LqProcessor {
     pub fn new() -> Self {
-        Self {
-            sr: 48000.0,
-            cur_l: vec![0.0; MAX_LQ_GRAIN],
-            cur_r: vec![0.0; MAX_LQ_GRAIN],
-            prev_l: vec![0.0; MAX_LQ_GRAIN],
-            prev_r: vec![0.0; MAX_LQ_GRAIN],
-            tmp_l: vec![0.0; MAX_LQ_GRAIN],
-            tmp_r: vec![0.0; MAX_LQ_GRAIN],
-            out_l: vec![0.0; OUT_RING_LEN],
-            out_r: vec![0.0; OUT_RING_LEN],
+        let mut engine = Self {
+            sr: 0.0,
+            cur_l: Vec::new(),
+            cur_r: Vec::new(),
+            prev_l: Vec::new(),
+            prev_r: Vec::new(),
+            tmp_l: Vec::new(),
+            tmp_r: Vec::new(),
+            out_l: Vec::new(),
+            out_r: Vec::new(),
             prev_len: 0,
             out_read: 0,
             out_write: 0,
             samples_until_grain: 0,
             goat_state: 0.5,
             last_operator: 0,
-            midi_op_override: None,
-        }
+            held_key: None,
+        };
+        engine.set_sample_rate(48_000.0);
+        engine
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
+        let grain = (self.sr * MAX_GRAIN_SECONDS) as usize + 64;
+        for buf in [
+            &mut self.cur_l,
+            &mut self.cur_r,
+            &mut self.prev_l,
+            &mut self.prev_r,
+            &mut self.tmp_l,
+            &mut self.tmp_r,
+        ] {
+            buf.resize(grain, 0.0);
+        }
+        self.out_l.resize(2 * grain, 0.0);
+        self.out_r.resize(2 * grain, 0.0);
     }
 
     pub fn reset(&mut self) {
@@ -75,18 +90,26 @@ impl LqProcessor {
         self.samples_until_grain = 0;
         self.goat_state = 0.5;
         self.last_operator = 0;
-        self.midi_op_override = None;
+        self.held_key = None;
     }
 
     /// Homage to AL 2.0.4 `handleLQplayingkey`: MIDI note selects one of the 21 operators live!
     #[inline]
     pub fn trigger_midi_key(&mut self, midi_note: u8) {
-        self.midi_op_override = Some((midi_note as usize) % 21);
+        self.held_key = Some(midi_note);
+    }
+
+    /// Letting go of an earlier key does not interrupt the one still down.
+    #[inline]
+    pub fn release_midi_key(&mut self, midi_note: u8) {
+        if self.held_key == Some(midi_note) {
+            self.held_key = None;
+        }
     }
 
     #[inline]
-    pub fn release_midi_key(&mut self) {
-        self.midi_op_override = None;
+    pub fn release_all_keys(&mut self) {
+        self.held_key = None;
     }
 
     /// Exact `[DUMP]` AL 2.0.4 adaptive fade length: `>100 -> 10%`, `>50 -> 25%`, `<=50 -> 50%`.
@@ -328,6 +351,7 @@ impl LqProcessor {
     ) -> (f32, f32) {
         if self.samples_until_grain == 0 {
             let max_hist = hist_l.len().min(hist_r.len());
+            let ring = self.out_l.len();
             let eff_ms = eval_quereechungke(
                 ff_mode,
                 grain_ms,
@@ -337,7 +361,7 @@ impl LqProcessor {
                 &mut self.goat_state,
                 rng,
             );
-            let n = ((eff_ms * 0.001 * self.sr) as usize).clamp(48, MAX_LQ_GRAIN.min(max_hist / 2));
+            let n = ((eff_ms * 0.001 * self.sr) as usize).clamp(48, self.cur_l.len().min(max_hist / 2));
             let fade_len = Self::adaptive_fade_len(n);
             let hop = (n - fade_len).max(32);
 
@@ -371,8 +395,8 @@ impl LqProcessor {
             self.tmp_r[..n].copy_from_slice(&self.cur_r[..n]);
 
             // Choose operator (MIDI note > locked mode > stochastic 21-operator dance)
-            let op = if let Some(midi_op) = self.midi_op_override {
-                midi_op
+            let op = if let Some(key) = self.held_key {
+                key as usize % 21
             } else if op_mode > 0 {
                 (op_mode - 1).min(20)
             } else if rng.chance((density_pct * 0.01).clamp(0.0, 1.0)) {
@@ -420,12 +444,12 @@ impl LqProcessor {
 
             // Overlap-add into output ring
             for i in 0..n {
-                let dst = (self.out_write + i) % OUT_RING_LEN;
+                let dst = (self.out_write + i) % ring;
                 self.out_l[dst] = (self.out_l[dst] + self.cur_l[i]).clamp(-1.5, 1.5);
                 self.out_r[dst] = (self.out_r[dst] + self.cur_r[i]).clamp(-1.5, 1.5);
             }
 
-            self.out_write = (self.out_write + hop) % OUT_RING_LEN;
+            self.out_write = (self.out_write + hop) % ring;
             self.samples_until_grain = hop;
         }
 
@@ -433,7 +457,7 @@ impl LqProcessor {
         let yr = self.out_r[self.out_read];
         self.out_l[self.out_read] = 0.0;
         self.out_r[self.out_read] = 0.0;
-        self.out_read = (self.out_read + 1) % OUT_RING_LEN;
+        self.out_read = (self.out_read + 1) % self.out_l.len();
         self.samples_until_grain = self.samples_until_grain.saturating_sub(1);
         (yl, yr)
     }

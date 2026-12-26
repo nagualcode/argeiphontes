@@ -127,7 +127,8 @@ pub struct FactoryPreset {
     pub dst_opaque: bool,
 }
 
-const BASE: FactoryPreset = FactoryPreset {
+/// The plugin as it opens, before any preset is picked.
+pub const INIT: FactoryPreset = FactoryPreset {
     name: "Init",
     category: "Time Domain Erosion",
     comment: "Default Argeiphontes Lyre state",
@@ -231,8 +232,8 @@ const BASE: FactoryPreset = FactoryPreset {
     dst_opaque: true,
 };
 
-/// 24 factory presets covering all 11 engines, named with Akira Rabelais's exact
-/// anagram preset titles from AL 2.0.4 `MENU 128..154` [DUMP].
+/// 37 factory presets covering all 16 engines, most of them named with Akira Rabelais's
+/// exact anagram preset titles from AL 2.0.4 `MENU 128..154` [DUMP].
 pub const FACTORY_PRESETS: &[FactoryPreset] = &[
     // ── Time Domain Erosion (MENU 143) ──────────────────────────────────────
     FactoryPreset {
@@ -248,7 +249,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tde_min_ms: 4.0,
         tde_depth: 88.0,
         tde_floor_db: -54.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Toroid Asinine Memo",
@@ -264,7 +265,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tde_min_ms: 3.0,
         tde_depth: 76.0,
         tde_floor_db: -48.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Aimed Noise Monitor",
@@ -279,7 +280,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tde_min_ms: 7.5,
         tde_depth: 80.0,
         tde_floor_db: -56.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Tiresome India Moon",
@@ -294,7 +295,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tde_min_ms: 5.0,
         tde_depth: 92.0,
         tde_floor_db: -60.0,
-        ..BASE
+        ..INIT
     },
 
     // ── Dynamic FM Synthesis (MENU 138) ─────────────────────────────────────
@@ -312,7 +313,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dyfm_index: 5.5,
         dyfm_wave: 2,
         dyfm_tuning: 1, // 24-EDO quarter-tones
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Nifty Chess Dynamism",
@@ -328,7 +329,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dyfm_index: 7.2,
         dyfm_wave: 5,
         dyfm_tuning: 0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Mystic Fishy Sandmen",
@@ -345,7 +346,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dyfm_wave: 6, // AL 5 SinePulse!
         dyfm_tuning: 2, // AL 5 Just Intonation!
         dyfm_exp: true,
-        ..BASE
+        ..INIT
     },
 
     // ── Time Domain Mutation (MENU 142) ─────────────────────────────────────
@@ -364,7 +365,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tdm_delta_emph: 12.0,
         tdm_leak: 0.888809,
         tdm_ff_mod: 35.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Im Damnation Timeout",
@@ -381,7 +382,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tdm_delta_emph: -28.0,
         tdm_leak: 0.91,
         tdm_ff_mod: 45.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Tuned Imitation Ammo",
@@ -400,7 +401,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tdm_delta_emph: 18.0,
         tdm_leak: 0.888809,
         tdm_ff_mod: 30.0,
-        ..BASE
+        ..INIT
     },
 
     // ── Morphological Disintegration (MENU 147) ─────────────────────────────
@@ -417,7 +418,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         md_span_ms: 480.0,
         md_db_step: 2.5,
         md_chaos: 55.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Good Misanthropical Loitering",
@@ -431,7 +432,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         mix: 85.0,
         md_era: 1,
         md_chaos: 74.0,
-        ..BASE
+        ..INIT
     },
 
     // ── Verwechslung Kaffeetasse (AL 1.004 Exclusive) ───────────────────────
@@ -448,7 +449,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         vk_mode: 2,
         vk_spin_offset: 310.0,
         vk_spin_ratio: 1.618,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Kaffeetasse Stochastic Feedback",
@@ -465,7 +466,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         vk_mode: 1,
         vk_prob_a: 42.0,
         vk_prob_b: 38.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Kaffeetasse Ratio Abyss",
@@ -480,7 +481,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         vk_prob_a: 55.0,
         vk_spin_offset: 420.0,
         vk_spin_ratio: 2.236,
-        ..BASE
+        ..INIT
     },
 
     // ── Eviscerator Reanimator (MENU 128) ───────────────────────────────────
@@ -499,7 +500,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         er_fade_pct: 18.0,
         er_ring_overlap: false,
         er_random_read: true,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Somniative Carte Roarer",
@@ -516,7 +517,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         er_fade_pct: 12.0,
         er_ring_overlap: true,
         er_random_read: true,
-        ..BASE
+        ..INIT
     },
 
     // ── Dynamic Reamplitudedingly (MENU 145) ────────────────────────────────
@@ -535,7 +536,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dr_target_pct: 72.0,
         dr_smooth: true,
         dr_floor_db: -48.0,
-        ..BASE
+        ..INIT
     },
 
     // ── Convolved Concatenation (MENU 154) ──────────────────────────────────
@@ -554,7 +555,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         ccc_diff: 38.0,
         ccc_norm_floor: 0.005,
         ccc_ir_tilt: 18.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Concave Vindaloo Content",
@@ -571,7 +572,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         ccc_diff: 25.0,
         ccc_norm_floor: 0.005,
         ccc_ir_tilt: -15.0,
-        ..BASE
+        ..INIT
     },
 
     // ── Replacementinglyed (MENU 146) ───────────────────────────────────────
@@ -590,7 +591,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         rpy_tol: 0.05,
         rpy_min_run_ms: 4.5,
         rpy_smooth_splice: true,
-        ..BASE
+        ..INIT
     },
 
     // ── Time Domain Compression (MENU 150) ──────────────────────────────────
@@ -606,7 +607,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tdc_thresh_db: -36.0,
         tdc_ratio: 2.8,
         tdc_classic_invert: true,
-        ..BASE
+        ..INIT
     },
 
     // ── Lobster Quadrille (MENU 129) ────────────────────────────────────────
@@ -625,7 +626,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         lq_premix: 32.0,
         lq_stutter_prob: 22.0,
         lq_density: 90.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Shattered Liquor Bell",
@@ -642,7 +643,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         lq_premix: 55.0,
         lq_stutter_prob: 40.0,
         lq_density: 100.0,
-        ..BASE
+        ..INIT
     },
 
     // ── Playable MIDI Synth + FX Hybrids (AUv2 aumf / 8-Voice DyFM -> FX) ───
@@ -661,7 +662,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dyfm_wave: 2,
         dyfm_attack_ms: 38.0,
         dyfm_release_ms: 720.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Minor Emotion Ideas",
@@ -682,7 +683,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tde_chunk_ms: 150.0,
         tde_min_ms: 5.0,
         tde_depth: 82.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Marigold Replication Shooting",
@@ -704,7 +705,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         md_span_ms: 460.0,
         md_db_step: 2.8,
         md_chaos: 52.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Convent Catenoid Volcano",
@@ -727,7 +728,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         ccc_fft_size: 2,
         ccc_diff: 35.0,
         ccc_ir_tilt: 15.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Just Intonation Starlight",
@@ -752,7 +753,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         odr_reduction: 68.0,
         odr_fc_hz: 3200.0,
         odr_separation: 85.0,
-        ..BASE
+        ..INIT
     },
 
     // ── Era AL 3 & AL 5 Curated Expansion ───────────────────────────────────
@@ -772,7 +773,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         tdm_delta_emph: 35.0,
         tdm_leak: 0.92,
         tdm_ff_mod: 40.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Roofes With Great Crests",
@@ -788,7 +789,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dsv_center_hz: 1150.0,
         dsv_q_pct: 14.0,
         dsv_ff_mod: 78.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "The Art Of Nombryng",
@@ -805,7 +806,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         add_freq_hz: 220.0,
         add_stride: 7,
         add_aside_fb: 54.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "La Femme Cent Tetes",
@@ -822,7 +823,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         odr_reduction: 68.0,
         odr_fc_hz: 2600.0,
         odr_separation: 82.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Savez-Vous Planter Les Choux",
@@ -839,7 +840,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         odr_reduction: 58.0,
         odr_fc_hz: 1850.0,
         odr_separation: 65.0,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Surgentia Sidera Dicent",
@@ -856,7 +857,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         cae_khz_max: 6.8,
         cae_fund_gain: 35.0,
         cae_stereo_disjoin: true,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Les Papillons Chantent",
@@ -872,7 +873,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dst_trough: 0.46,
         dst_plateau: 52.0,
         dst_opaque: true,
-        ..BASE
+        ..INIT
     },
     FactoryPreset {
         name: "Loplop L'Hirondelle",
@@ -888,9 +889,14 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dst_trough: 0.32,
         dst_plateau: 62.0,
         dst_opaque: true,
-        ..BASE
+        ..INIT
     },
 ];
+
+/// The preset an index stands for; anything past the bank is [`INIT`].
+pub fn preset_at(index: usize) -> &'static FactoryPreset {
+    FACTORY_PRESETS.get(index).unwrap_or(&INIT)
+}
 
 pub fn apply_preset(
     params: &ArgeiphontesParams,

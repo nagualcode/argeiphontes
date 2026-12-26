@@ -87,7 +87,8 @@ pub fn interp_4way(mode: i64, y0: f32, y1: f32, y2: f32, y3: f32, mu: f32) -> f3
     }
 }
 
-const MAX_MULE_DELAY: usize = 96_000; // 0.5s @ 192 kHz, pre-allocated once
+/// Longest `_muledelay`: four periods of the lowest fundamental, right side 13.5% longer.
+const MAX_MULE_SECONDS: f32 = 0.160;
 const NUM_PARTIALS: usize = 6; // 3 fundamental banks + 3 derived Just-Intonation partials
 /// Left partials in lanes `0..6`, right partials in lanes `6..12`.
 const LANES: usize = 2 * NUM_PARTIALS;
@@ -141,7 +142,7 @@ pub struct AddycyonProcessor {
     phase: [f32; LANES],
     svf: SvfBank<LANES>,
     interp: [InterpState; 3],
-    // Exact `_muledelayl` / `_muledelayr` ring buffers (pre-allocated in `new()`)
+    // Exact `_muledelayl` / `_muledelayr` ring buffers (sized in `set_sample_rate`)
     mule_l: Vec<f32>,
     mule_r: Vec<f32>,
     mule_w: usize,
@@ -149,19 +150,24 @@ pub struct AddycyonProcessor {
 
 impl AddycyonProcessor {
     pub fn new() -> Self {
-        Self {
-            sr: 48000.0,
+        let mut engine = Self {
+            sr: 0.0,
             phase: [0.0; LANES],
             svf: SvfBank::default(),
             interp: [InterpState::default(); 3],
-            mule_l: vec![0.0; MAX_MULE_DELAY],
-            mule_r: vec![0.0; MAX_MULE_DELAY],
+            mule_l: Vec::new(),
+            mule_r: Vec::new(),
             mule_w: 0,
-        }
+        };
+        engine.set_sample_rate(48_000.0);
+        engine
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
+        let len = (self.sr * MAX_MULE_SECONDS) as usize;
+        self.mule_l.resize(len, 0.0);
+        self.mule_r.resize(len, 0.0);
     }
 
     pub fn reset(&mut self) {
@@ -205,8 +211,9 @@ impl AddycyonProcessor {
         // Exact `_muledelayl/r` (`0x9b07e`) stereo feedback delay
         let fb = (s.aside_fb_pct * 0.01).clamp(0.0, 0.88);
         let wet = 0.28 + 0.45 * fb;
-        let delay_l = ((self.sr / s.base_hz.max(30.0)) * 4.0).clamp(32.0, (MAX_MULE_DELAY - 2) as f32) as usize;
-        let delay_r = ((delay_l as f32 * 1.135) as usize).min(MAX_MULE_DELAY - 2);
+        let ring = self.mule_l.len();
+        let delay_l = ((self.sr / s.base_hz.max(30.0)) * 4.0).clamp(32.0, (ring - 2) as f32) as usize;
+        let delay_r = ((delay_l as f32 * 1.135) as usize).min(ring - 2);
 
         for i in 0..n {
             let ff_spread = 0.75 + 0.5 * ff[i];
@@ -261,14 +268,14 @@ impl AddycyonProcessor {
             }
 
             let w = self.mule_w;
-            let rl = if w >= delay_l { w - delay_l } else { w + MAX_MULE_DELAY - delay_l };
-            let rr = if w >= delay_r { w - delay_r } else { w + MAX_MULE_DELAY - delay_r };
+            let rl = if w >= delay_l { w - delay_l } else { w + ring - delay_l };
+            let rr = if w >= delay_r { w - delay_r } else { w + ring - delay_r };
             let d_l = self.mule_l[rl];
             let d_r = self.mule_r[rr];
             // Soft-saturate the feedback loop for unconditional stability
             self.mule_l[w] = tanh(sum[0] + d_l * fb);
             self.mule_r[w] = tanh(sum[1] + d_r * fb);
-            self.mule_w = if w + 1 == MAX_MULE_DELAY { 0 } else { w + 1 };
+            self.mule_w = if w + 1 == ring { 0 } else { w + 1 };
 
             out_l[i] = (sum[0] * 0.72 + d_l * wet).clamp(-1.8, 1.8);
             out_r[i] = (sum[1] * 0.72 + d_r * wet).clamp(-1.8, 1.8);

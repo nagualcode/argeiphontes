@@ -25,7 +25,7 @@ use crate::dsp::iching::hexagram;
 use crate::dsp::{SCOPE_POINTS, UiTelemetry};
 use crate::params::ArgeiphontesParamsParamId as P;
 use crate::params::*;
-use crate::presets::{FACTORY_PRESETS, apply_preset};
+use crate::presets::{FACTORY_PRESETS, apply_preset, preset_at};
 
 pub const EDITOR_WIDTH: u32 = 980;
 pub const EDITOR_HEIGHT: u32 = 600;
@@ -194,11 +194,29 @@ fn apply_visuals(ui: &mut egui::Ui, pal: &Palette) {
     v.popup_shadow = egui::epaint::Shadow::NONE;
 }
 
-pub fn create_editor(
-    params: Arc<ArgeiphontesParams>,
-    telemetry: Arc<UiTelemetry>,
-) -> Box<dyn Editor> {
-    let mut selected_preset: usize = 0;
+/// Load a factory preset the way a hand on the knobs would: every control that moves tells
+/// the host, so automation, undo and the host's own parameter view stay in step.
+fn load_factory_preset(ctx: &PluginContext<ArgeiphontesParams>, index: usize) {
+    let stage = ArgeiphontesParams::default();
+    let shared = &ctx.params().shared;
+    apply_preset(&stage, preset_at(index), Some(&shared.ff));
+    // These belong to the room, not to the preset
+    let keep: [u32; 3] = [P::Freeze.into(), P::Panic.into(), P::Theme.into()];
+    for info in ctx.params().param_infos() {
+        let (now, next) = (ctx.params().get_normalized(info.id), stage.get_normalized(info.id));
+        if let (Some(now), Some(next)) = (now, next)
+            && (now - next).abs() > 1e-9
+            && !keep.contains(&info.id)
+        {
+            ctx.automate(info.id, next);
+        }
+    }
+    shared.preset.store(index, Ordering::Relaxed);
+    shared.fresh_start.store(true, Ordering::Release);
+}
+
+pub fn create_editor(params: Arc<ArgeiphontesParams>) -> Box<dyn Editor> {
+    let telemetry = Arc::clone(&params.shared.0);
     let mut preset_menu_open = false;
     let mut cast_counter: u64 = 1;
 
@@ -206,6 +224,7 @@ pub fn create_editor(
         params,
         (EDITOR_WIDTH, EDITOR_HEIGHT),
         move |ui: &mut egui::Ui, ctx: &PluginContext<ArgeiphontesParams>| {
+            let selected_preset = telemetry.preset.load(Ordering::Relaxed);
             let theme = ctx.params().theme.value();
             let pal = palette_for(theme);
             apply_visuals(ui, &pal);
@@ -237,11 +256,11 @@ pub fn create_editor(
                     &telemetry,
                     &pal,
                     mode,
-                    &mut selected_preset,
+                    selected_preset,
                     &mut preset_menu_open,
                 );
 
-                // 3. 11-Engine Selector Ribbon
+                // 3. 16-Engine Selector Ribbon
                 draw_processor_ribbon(ui, ctx, &pal, mode);
 
                 // 4. Responsive Main Body
@@ -351,15 +370,7 @@ pub fn create_editor(
 
             // 5. Preset Browser Overlay (registered LAST so clicks never pass through!)
             if preset_menu_open {
-                draw_preset_overlay(
-                    ui,
-                    ctx,
-                    &telemetry,
-                    &pal,
-                    full,
-                    &mut selected_preset,
-                    &mut preset_menu_open,
-                );
+                draw_preset_overlay(ui, ctx, &pal, full, selected_preset, &mut preset_menu_open);
             }
         },
     )
@@ -420,12 +431,14 @@ fn draw_header(
     telemetry: &UiTelemetry,
     pal: &Palette,
     mode: LayoutMode,
-    selected_preset: &mut usize,
+    selected_preset: usize,
     preset_menu_open: &mut bool,
 ) {
     let w = ui.available_width();
     let freeze_on = ctx.params().freeze.value();
-    let panic_on = ctx.params().panic.value();
+    // The switch only has two sides; either flip is a panic, and the light is the silence itself
+    let panic_side = ctx.params().panic.value();
+    let panic_on = telemetry.panicking.load(Ordering::Relaxed);
     let theme_idx = ctx.params().theme.value().clamp(0, 2) as usize;
 
     if mode == LayoutMode::Wide {
@@ -455,7 +468,7 @@ fn draw_header(
 
             let right_controls_w = 216.0;
             let preset_w = (w - title_w - right_controls_w - 24.0).max(140.0);
-            draw_preset_bar(ui, ctx, telemetry, pal, preset_w, selected_preset, preset_menu_open);
+            draw_preset_bar(ui, ctx, pal, preset_w, selected_preset, preset_menu_open);
 
             if arch_button(ui, pal, THEME_NAMES[theme_idx], false, false, 58.0, 26.0) {
                 let next = (theme_idx + 1) % 3;
@@ -470,7 +483,7 @@ fn draw_header(
             }
             if arch_button(ui, pal, "PANIC", panic_on, true, 62.0, 26.0) {
                 ctx.begin_edit(P::Panic);
-                ctx.set_param(P::Panic, if panic_on { 0.0_f64 } else { 1.0_f64 });
+                ctx.set_param(P::Panic, if panic_side { 0.0_f64 } else { 1.0_f64 });
                 ctx.end_edit(P::Panic);
             }
         });
@@ -502,34 +515,31 @@ fn draw_header(
             }
             if arch_button(ui, pal, "PANIC", panic_on, true, bw + 6.0, 24.0) {
                 ctx.begin_edit(P::Panic);
-                ctx.set_param(P::Panic, if panic_on { 0.0_f64 } else { 1.0_f64 });
+                ctx.set_param(P::Panic, if panic_side { 0.0_f64 } else { 1.0_f64 });
                 ctx.end_edit(P::Panic);
             }
         });
-        draw_preset_bar(ui, ctx, telemetry, pal, w, selected_preset, preset_menu_open);
+        draw_preset_bar(ui, ctx, pal, w, selected_preset, preset_menu_open);
     }
 }
 
 fn draw_preset_bar(
     ui: &mut egui::Ui,
     ctx: &PluginContext<ArgeiphontesParams>,
-    telemetry: &UiTelemetry,
     pal: &Palette,
     total_w: f32,
-    selected_preset: &mut usize,
+    selected_preset: usize,
     preset_menu_open: &mut bool,
 ) {
     let count = FACTORY_PRESETS.len();
-    let cur = (*selected_preset).min(count - 1);
+    let cur = Some(selected_preset).filter(|&i| i < count);
     let btn_w = 24.0;
     let mid_w = (total_w - btn_w * 2.0 - 8.0).max(80.0);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if arch_button(ui, pal, "<", false, false, btn_w, 26.0) {
-            let next = (cur + count - 1) % count;
-            *selected_preset = next;
-            apply_preset(ctx.params(), &FACTORY_PRESETS[next], Some(&telemetry.ff));
+            load_factory_preset(ctx, cur.map_or(count - 1, |i| (i + count - 1) % count));
         }
 
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(mid_w, 26.0), Sense::click());
@@ -541,7 +551,7 @@ fn draw_preset_bar(
             p,
             Pos2::new(rect.left() + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
-            &FACTORY_PRESETS[cur].name.to_uppercase(),
+            &preset_at(selected_preset).name.to_uppercase(),
             FontId::monospace(10.5),
             pal.ink,
             mid_w - 28.0,
@@ -563,9 +573,7 @@ fn draw_preset_bar(
         }
 
         if arch_button(ui, pal, ">", false, false, btn_w, 26.0) {
-            let next = (cur + 1) % count;
-            *selected_preset = next;
-            apply_preset(ctx.params(), &FACTORY_PRESETS[next], Some(&telemetry.ff));
+            load_factory_preset(ctx, cur.map_or(0, |i| (i + 1) % count));
         }
     });
 }
@@ -966,7 +974,7 @@ fn draw_signal_colophon_card(
     let synth_feed = ctx.params().synth_feed.value();
     let dyfm_drone = ctx.params().dyfm_drone.value();
     let dyfm_mode = ctx.params().dyfm_mode.value();
-    let preset = &FACTORY_PRESETS[selected_preset.min(FACTORY_PRESETS.len() - 1)];
+    let preset = preset_at(selected_preset);
 
     let dump_sig = match proc_idx {
         0 => "8-VOX POLY · 400-PT Q15 · 13,107,200 · AL 5 EXP FM + JUST INTON",
@@ -1512,10 +1520,9 @@ fn draw_iching_card(
 fn draw_preset_overlay(
     ui: &mut egui::Ui,
     ctx: &PluginContext<ArgeiphontesParams>,
-    telemetry: &UiTelemetry,
     pal: &Palette,
     full: Rect,
-    selected_preset: &mut usize,
+    selected_preset: usize,
     open: &mut bool,
 ) {
     let scrim_resp = ui.interact(full, ui.id().with("preset_scrim"), Sense::click_and_drag());
@@ -1561,7 +1568,7 @@ fn draw_preset_overlay(
             .show(ui, |ui| {
                 let row_w = ui.available_width();
                 for (idx, preset) in FACTORY_PRESETS.iter().enumerate() {
-                    let is_sel = idx == *selected_preset;
+                    let is_sel = idx == selected_preset;
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::click());
                     let p = ui.painter();
                     let bg = if is_sel {
@@ -1593,8 +1600,7 @@ fn draw_preset_overlay(
                         row_w - 16.0,
                     );
                     if resp.clicked() {
-                        *selected_preset = idx;
-                        apply_preset(ctx.params(), preset, Some(&telemetry.ff));
+                        load_factory_preset(ctx, idx);
                         *open = false;
                     }
                 }
