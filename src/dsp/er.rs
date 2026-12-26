@@ -8,6 +8,7 @@
 //! - Exact `[DUMP]` Ring-Mod Overload Overlap (`ChunkRingOverlap`):
 //!   `p = (a_q15 * b_q15) >> 12; if |p| > 32768 { p >>= 4; }`
 
+use crate::dsp::fastmath::wrap;
 use crate::dsp::floating_fn::{FfMode, eval_quereechungke};
 use crate::dsp::rng::KatunRng;
 use crate::dsp::windows::chunk_fade_in_out;
@@ -136,7 +137,7 @@ impl ErProcessor {
 
             let start_idx = (hist_write + max_hist - (delay_offset % max_hist)) % max_hist;
             for i in 0..chunk_len {
-                let idx = (start_idx + i) % max_hist;
+                let idx = wrap(start_idx + i, max_hist);
                 self.grain_l[i] = hist_l[idx];
                 self.grain_r[i] = hist_r[idx];
             }
@@ -147,7 +148,7 @@ impl ErProcessor {
 
             // Write grain into output ring using Additive or exact Ring-Mod Overload [DUMP]
             for i in 0..chunk_len {
-                let dst = (self.next_emit_pos + i) % ring;
+                let dst = wrap(self.next_emit_pos + i, ring);
                 let existing_l = self.out_l[dst];
                 let existing_r = self.out_r[dst];
                 if ring_overlap && i < overlap_len && (existing_l.abs() > 1e-6 || existing_r.abs() > 1e-6) {
@@ -168,7 +169,7 @@ impl ErProcessor {
         let yr = self.out_r[self.read_pos];
         self.out_l[self.read_pos] = 0.0;
         self.out_r[self.read_pos] = 0.0;
-        self.read_pos = (self.read_pos + 1) % ring;
+        self.read_pos = wrap(self.read_pos + 1, ring);
         self.samples_until_emit = self.samples_until_emit.saturating_sub(1);
         (yl, yr)
     }

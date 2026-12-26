@@ -683,6 +683,26 @@ fn distorquere_with_nothing_to_fold_returns_every_cycle_whole() {
     assert!(e < 1e-4, "off by {e}");
 }
 
+#[test]
+fn disintegration_replays_slices_at_the_speed_they_were_recorded() {
+    let sig = make_sine_block(96000, 220.0, 48000.0, 0.0);
+    let params = ArgeiphontesParams::default();
+    params.processor.set_value(3);
+    params.md_era.set_value(0);
+    let y = through(&params, &sig);
+    let level = |hz: f64| {
+        let (mut c, mut s) = (0.0_f64, 0.0_f64);
+        for (i, &v) in y[48000..].iter().enumerate() {
+            let (sin, cos) = (core::f64::consts::TAU * hz * i as f64 / 48000.0).sin_cos();
+            c += v as f64 * cos;
+            s += v as f64 * sin;
+        }
+        20.0 * (c.hypot(s) / 24000.0).log10()
+    };
+    assert!(level(220.0) > -40.0);
+    assert!(level(440.0) < level(220.0) - 30.0, "octave at {:.1} dB, note at {:.1} dB", level(440.0), level(220.0));
+}
+
 // ── 3. White-Box [DUMP] DSP Formula Verification Tests ──────────────────────
 
 #[test]

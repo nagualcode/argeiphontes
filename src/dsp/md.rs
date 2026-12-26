@@ -6,6 +6,7 @@
 //!   5-operator derivative switcher (`.X_Wheel_of_Fortune`) into a `>> 1`
 //!   (`* 0.5`) shift integrator [DUMP].
 
+use crate::dsp::fastmath::wrap;
 use crate::dsp::rng::KatunRng;
 use crate::dsp::tde::PHI_INV;
 
@@ -13,7 +14,9 @@ const MAX_GENS: usize = 12;
 
 #[derive(Clone, Copy, Default)]
 struct OverdubTap {
-    read_offset: usize,
+    /// Where in the circular memory the slice begins. It stays put while the write head moves
+    /// on, so the slice plays at the speed it was recorded.
+    start: usize,
     pos: usize,
     len: usize,
     gain: f32,
@@ -80,6 +83,7 @@ impl MdProcessor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn respawn_tap(
         tap: &mut OverdubTap,
@@ -87,7 +91,8 @@ impl MdProcessor {
         span_samples: usize,
         db_step: f32,
         chaos: f32,
-        max_hist: usize,
+        (hist_write, max_hist): (usize, usize),
+        frozen: bool,
         rng: &mut KatunRng,
     ) {
         // [DUMP] Golden ratio descending slice lengths per generation
@@ -101,9 +106,11 @@ impl MdProcessor {
         let base_delay = (gen_idx + 1) * (band / 2).max(16);
         let jitter = ((rng.next_f32() * chaos) * span_samples as f32) as usize;
         let offset = (base_delay + jitter).clamp(16, max_hist - len - 2);
+        // A frozen write head never moves out of the way: start far enough behind it
+        let offset = if frozen { offset.max(len) } else { offset };
         // [DUMP] `-g * db_step` dB attenuation per generation (`.db`)
         let gain = 10.0_f32.powf(-(gen_idx as f32) * db_step * 0.05);
-        tap.read_offset = offset;
+        tap.start = (hist_write + max_hist - offset) % max_hist;
         tap.pos = 0;
         tap.len = len;
         tap.gain = gain;
@@ -156,6 +163,7 @@ impl MdProcessor {
         hist_l: &[f32],
         hist_r: &[f32],
         hist_write: usize,
+        frozen: bool,
         era: usize,
         generations: usize,
         span_ms: f32,
@@ -205,7 +213,8 @@ impl MdProcessor {
                     span_samps,
                     db_step,
                     chaos,
-                    max_hist,
+                    (hist_write, max_hist),
+                    frozen,
                     rng,
                 );
             }
@@ -216,19 +225,20 @@ impl MdProcessor {
                     span_samps,
                     db_step,
                     chaos,
-                    max_hist,
+                    (hist_write, max_hist),
+                    frozen,
                     rng,
                 );
             }
 
             let tl = &mut self.taps_l[g];
-            let idx_l = (hist_write + max_hist - tl.read_offset + tl.pos) % max_hist;
+            let idx_l = wrap(tl.start + tl.pos, max_hist);
             let env_l = Self::fade_2pct(tl.pos, tl.len);
             sum_l += hist_l[idx_l] * env_l * tl.gain;
             tl.pos += 1;
 
             let tr = &mut self.taps_r[g];
-            let idx_r = (hist_write + max_hist - tr.read_offset + tr.pos) % max_hist;
+            let idx_r = wrap(tr.start + tr.pos, max_hist);
             let env_r = Self::fade_2pct(tr.pos, tr.len);
             sum_r += hist_r[idx_r] * env_r * tr.gain;
             tr.pos += 1;

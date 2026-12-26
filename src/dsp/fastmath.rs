@@ -14,7 +14,7 @@ pub fn exp2(x: f32) -> f32 {
     let t = x + ROUND_MAGIC;
     let i = (t.to_bits() as i32).wrapping_sub(ROUND_MAGIC.to_bits() as i32);
     let f = x - (t - ROUND_MAGIC);
-    let q = 0.693_147_2
+    let q = core::f32::consts::LN_2
         + f * (0.240_226_5
             + f * (0.055_503_28 + f * (0.009_618_006 + f * (0.001_340_024_9 + f * 0.000_154_758_76))));
     let p = 1.0 + f * q;
@@ -30,7 +30,7 @@ pub fn log2(x: f32) -> f32 {
     let m = f32::from_bits(bits.wrapping_sub(e << 23) as u32);
     let z = (m - 1.0) / (m + 1.0);
     let z2 = z * z;
-    let l = 2.885_390_1 + z2 * (0.961_798_85 + z2 * (0.576_713_86 + z2 * 0.431_748_36));
+    let l = 2.885_39 + z2 * (0.961_798_85 + z2 * (0.576_713_86 + z2 * 0.431_748_36));
     e as f32 + z * l
 }
 
@@ -74,20 +74,26 @@ pub fn tanh(x: f32) -> f32 {
     }
 }
 
+/// `i % len` for an `i` less than two laps round.
+#[inline(always)]
+pub fn wrap(i: usize, len: usize) -> usize {
+    if i >= len { i - len } else { i }
+}
+
 /// Largest magnitude in a slice. Eight lanes wide, so the search costs almost nothing
 /// next to the audio it guards. (`max` is associative: same answer as one at a time.)
 #[inline]
 pub fn peak_abs(buf: &[f32]) -> f32 {
     let mut lanes = [0.0_f32; 8];
-    let mut chunks = buf.chunks_exact(8);
-    for c in &mut chunks {
+    let (chunks, rest) = buf.as_chunks::<8>();
+    for c in chunks {
         for (m, &s) in lanes.iter_mut().zip(c) {
             let a = s.abs();
             *m = if a > *m { a } else { *m };
         }
     }
     let mut pk = 0.0_f32;
-    for &m in lanes.iter().chain(chunks.remainder()) {
+    for &m in lanes.iter().chain(rest) {
         let a = m.abs();
         if a > pk {
             pk = a;

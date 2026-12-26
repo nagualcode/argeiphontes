@@ -8,6 +8,7 @@
 //!   locked to any single operator (`1..=21`), or triggered live by MIDI notes!
 //! - Optional post-glitch sample-duplication stutter
 
+use crate::dsp::fastmath::wrap;
 use crate::dsp::floating_fn::{FfMode, eval_quereechungke};
 use crate::dsp::rng::KatunRng;
 use crate::dsp::windows::chunk_fade_in_out;
@@ -374,7 +375,7 @@ impl LqProcessor {
             };
             let start = (hist_write + max_hist - (back % max_hist)) % max_hist;
             for i in 0..n {
-                let idx = (start + i) % max_hist;
+                let idx = wrap(start + i, max_hist);
                 self.cur_l[i] = hist_l[idx];
                 self.cur_r[i] = hist_r[idx];
             }
@@ -444,7 +445,7 @@ impl LqProcessor {
 
             // Overlap-add into output ring
             for i in 0..n {
-                let dst = (self.out_write + i) % ring;
+                let dst = wrap(self.out_write + i, ring);
                 self.out_l[dst] = (self.out_l[dst] + self.cur_l[i]).clamp(-1.5, 1.5);
                 self.out_r[dst] = (self.out_r[dst] + self.cur_r[i]).clamp(-1.5, 1.5);
             }
@@ -457,7 +458,7 @@ impl LqProcessor {
         let yr = self.out_r[self.out_read];
         self.out_l[self.out_read] = 0.0;
         self.out_r[self.out_read] = 0.0;
-        self.out_read = (self.out_read + 1) % self.out_l.len();
+        self.out_read = wrap(self.out_read + 1, self.out_l.len());
         self.samples_until_grain = self.samples_until_grain.saturating_sub(1);
         (yl, yr)
     }

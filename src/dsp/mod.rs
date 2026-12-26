@@ -816,8 +816,8 @@ impl ArgeiphontesEngine {
                 let chaos = glide(&params.md_chaos, n);
                 for i in 0..n {
                     (wl[i], wr[i]) = self.md.process_sample(
-                        dl[i], dr[i], tl[i], tr[i], hist_l, hist_r, head_at(i), era, gens, span, db, chaos,
-                        ff[i], rng,
+                        dl[i], dr[i], tl[i], tr[i], hist_l, hist_r, head_at(i), step == 0, era, gens, span, db,
+                        chaos, ff[i], rng,
                     );
                 }
             }
