@@ -88,7 +88,7 @@ Chunk sizes and modulation trajectories across `ER`, `DR`, `CCC`, `TDE`, `RPY`, 
   2. **`Sylcke Eroysion`**: deterministic cascade — normalizes every Fibonacci sub-chunk without stochastic skipping, producing smooth silky compression-erosion.
   3. **`Vext Eroysion`**: parallel non-recursive erosion — accumulates eroded Fibonacci layers from the untouched source buffer rather than compounding previous passes.
   4. **`Negatif Eroysion`**: signed squaring $y = x \cdot |x|$ across Fibonacci sub-chunks — inverse erosion that suppresses low-level background and carves sharp peaks out of silence.
-- **`[DESIGN]`**: Real-time overlap-add streaming frames (windowed with 15% cosine crossfade) run the exact Fibonacci cascade per grain with zero heap allocation.
+- **`[DESIGN]`**: Real-time overlap-add grains run the exact Fibonacci cascade per grain with zero heap allocation. Neighbouring grains share 1/12 of their length (at most 512 samples), both erode the same moments of the source, and a raised cosine blends the two readings. At zero depth the engine is a plain delay of one chunk (`a_chunk_engine_with_nothing_to_do_is_a_plain_delay`).
 
 ### 4.3 `TDM` — Time Domain Mutation (AL 1/2 `0x0004e1dc..0x0004ec50` & AL 3/5 `MutationChushin` `0x45e6f`) `[DUMP]`
 Dual-era selector (`tdm_era`):
@@ -112,7 +112,7 @@ Dual-era selector (`tdm_era`):
 Both historically distinct algorithms are preserved:
 - **AL 2.0.4 Mode (Golden-Ratio Self-Overdub Disintegration)**:
   - Runs $G$ descending Fibonacci generations ($L_g = \lfloor L_{g-1} \cdot 0.6180339887499 \rfloor$), dividing the memory span into $g+1$ bands.
-  - Grabs displaced slices from the circular buffer, applies a **2% linear fade-in/out** (`0.02 * len`), attenuates by $-g \cdot \Delta_{\text{dB}}$ (using `.db` `0x00018d4c`), and overdubs into the output buffer.
+  - Grabs displaced slices from the circular buffer (each keeps its own starting point, so it plays at the speed it was recorded), applies a **2% linear fade-in/out** (`0.02 * len`), attenuates by $-g \cdot \Delta_{\text{dB}}$ (using `.db` `0x00018d4c`), and overdubs into the output buffer.
 - **AL 1.004 Mode (Bar-Napkin Stochastic Derivative Disintegration)**:
   - Computes first-order differences $d_A, d_B$ of Source and Target.
   - `.X_Wheel_of_Fortune` stochastically picks among 5 delta operators ($+d_B$, $-d_B$, $\frac{1}{2}(d_A + d_B)$, $\operatorname{sign}(d_A)|d_B|$, $\operatorname{sign}(d_B)|d_A|$) and integrates through a classic 16-bit right-shift leaky integrator: $y[n] = \frac{1}{2}(y[n-1] + d[n])$.
@@ -128,6 +128,7 @@ Exclusive to Argeïphontes Lyre 1.004 (dropped in 2.0, restored here!):
 - **Mode 3 (`Vk_Proc3` — Ratio-Injected Interleaved RM)**:
   - Odd samples: wavefolded ring-mod.
   - Even samples: $((A \cdot B) \gg 15) + \max(|A/B|, |B/A|)$ (safely clamped against division by zero and bounded to `[-1, 1]`!).
+- **`[DESIGN]`**: the folder maps silence to a constant, and interleaving that constant with zeros is a loud tone at half the sample rate. After 512 samples of digital silence at both inputs the output closes.
 
 ### 4.6 `ER` — Eviscerator Reanimator (AL1 + AL2 `0x00012bb4`, `ChunkRingOverlap` `0x00016968`) `[DUMP]`
 - Slices live circular memory into fixed, random, or Floating-Function-modulated chunks (`8 ms .. 750 ms`).
@@ -140,6 +141,7 @@ Exclusive to Argeïphontes Lyre 1.004 (dropped in 2.0, restored here!):
 - Segments audio into variable/strange/FF-driven chunks.
 - Each chunk triggers with probability $p \in [1, 100]\%$; when triggered, scales the chunk so its peak matches the target percentage (modulated by the Floating Function).
 - Optional **`Smooth 10%`** (`NormalizeChunkToPercent_WithSmoothing`) applies 10% linear boundary ramps so adjacent chunks never click.
+- **`[DESIGN]`**: chunks of any length are laid end to end on a timeline (`stream.rs`) and heard late by the longest chunk the settings allow, so nothing is dropped or repeated when the length changes.
 
 ### 4.8 `CCC` — Convolved Concatenation (AL2 `0x008b60bc`, `CalcDifferential` `0x008b6048`) `[DUMP]`
 - `CalcDifferential(d)` for differential $d \in [1, 100]$:
@@ -156,6 +158,7 @@ Exclusive to Argeïphontes Lyre 1.004 (dropped in 2.0, restored here!):
 - **`Gain_tdc` Exact AL2 Transfer Function**:
   $$y = \operatorname{sign}(x) \cdot \left(10^{\frac{20\log_{10}|x|}{20 \cdot R}} - 1.0\right) = \operatorname{sign}(x) \cdot \big(|x|^{1/R} - 1.0\big)$$
   - Notice the iconic `- 1.0` offset discovered directly at `0x0004dd70..0x0004dd9c`! It turns quiet crossings into inverted high-energy spikes — a brutal complementary waveshaper. We provide both **`Classic Invert`** (exact AL2 formula with safe `|x| >= 1e-5` clamp + DC blocker) and **`Smooth Curve`** ($\operatorname{sign}(x)|x|^{1/R}$, clean upward/downward dynamic curve).
+- **`[DESIGN]`**: the curve has no memory, so the source is stored as it came and bent on its way out; only the verdict (which ratio, or none) waits for the end of the chunk. Verdicts blend over 1/16 of a chunk.
 
 ### 4.11 `LQ` — Lobster Quadrille (AL2 `0x0099aa5c..0x0099bf78`) `[DUMP]`
 Real-time stereo granular sea-dance engine with adaptive edge fades (`len > 100 -> 10%`, `len > 50 -> 25%`, `len <= 50 -> 50%`), optional stochastic pre-mix, optional post-glitch sample-duplication stutter, and **all 21 authentic granular operators** (`callingbackWhyghe`):
@@ -179,6 +182,7 @@ Real-time stereo granular sea-dance engine with adaptive edge fades (`len > 100 
 - **7-Tap Prime-Length SVF-in-Loop Echo Matrix**:
   - 7 stereo delay lines whose lengths are locked to distinct prime-ratio spans (`PrimeA/B/C` scaling around base length `12..240 ms`) with stereo `Separation` offset.
   - Each tap feeds through an in-loop Chamberlin SVF (`LP / HP / BP / Notch`) and feedback `Reduction` gain (`10..88%`).
+  - `[INFER]` Every loop filter has a fixed damping of 0.55, which lifts its resonance by about 1.8. Above roughly 55% `Reduction` the loop gain passes 1 and the matrix sings on its own near the cutoff, held by a soft ceiling. Two of its three presets ring on after the input stops.
   - **4 Authentic Differential Parallel/Series Topologies**: `Parallel Diff` ($e_0 - e_1 + e_2 - e_3 \dots$), `Series Cascade`, `Pair Subtractive`, and `Caretaker 7-Tap` (`e0 - e1`, `m + e2`, `m2 - e3`, ...).
 
 ### 4.15 `CAE` — Caelique Meatus Describent Radio (AL 5.07 `chorus_caelique_exercitus_omnis` `0xc4ec5..0xc6820`) `[DUMP]`
@@ -188,7 +192,7 @@ Real-time stereo granular sea-dance engine with adaptive edge fades (`len > 100 
   - Sinusoidal stereo whirl (`0.5 * sin(whirl) + 0.5`, `0.05..2.5 Hz`), optional dry/fundamental blend (`Fund Gain`), and AL 5 **Channel Disjunction** (`stereoOrbit` independent L/R target orbits).
 
 ### 4.16 `DST` — Distorquere, retorquere, obtorquere, contorquere (AL 5.07 `DistorquereChushin` `0xccaeb..0xcd530`, `_foldback` `0x9b325`, `_sixteensweet` `0x9ae6b`) `[DUMP]`
-Captures live zero-crossing wave-cycles (`bufferKumaL/R`, pre-allocated) and transforms each cycle through **all 6 surrealist AL 5 modes** with peak matching and optional `Opaque` full-cycle vs. half-cycle framing:
+Captures live zero-crossing wave-cycles (`bufferKumaL/R`, pre-allocated; cut at 10.7 ms, which is also how late the engine is heard, so that every cycle comes back whole) and transforms each cycle through **all 6 surrealist AL 5 modes** with peak matching and optional `Opaque` full-cycle vs. half-cycle framing:
 0. **`Le Ciel` (`c1275DutyChristians21`)**: asymmetric crest/trough exact `_foldback`:
    $$\operatorname{foldback}(x, t) = \big|\,|\operatorname{fmod}(x - t,\, 4t)| - 2t\,\big| - t \quad (|x| > t)$$
    plus plateau clamping.
@@ -202,11 +206,15 @@ Captures live zero-crossing wave-cycles (`bufferKumaL/R`, pre-allocated) and tra
 
 ## 5. Real-Time DAW Architecture & Safety `[DESIGN]`
 
-- **Zero-Allocation Audio Thread**: All circular buffers (2.0 s stereo history @ up to 192 kHz = 384,000 samples/ch), frozen capture buffer, FFT scratch arrays, grain buffers, wave-cycle buffers, 7-tap prime echo lines, `_muledelayl/r`, and 400-sample wavetables are pre-allocated once in `ArgeiphontesEngine::new()`. Verified by `truce::enable_rt_paranoid!()` + negative control test.
+- **Zero-Allocation Audio Thread**: All circular buffers (2.0 s stereo history), FFT scratch arrays, grain buffers, wave-cycle buffers, 7-tap prime echo lines, `_muledelayl/r`, and 400-sample wavetables are sized from the sample rate in `set_sample_rate()`, off the audio thread, so a time in ms is the same time at any rate. Verified by `truce::enable_rt_paranoid!()` + negative control test.
+- **64-Sample Slices**: Parameters, the Floating Function contour and filter constants are read once per slice. Smoothed parameters glide; mix and output gain ramp per sample. `CAE`, `ADD`, `ODR` and `DSV` run their filters as SIMD lanes, bit-identical to single ones. `fastmath.rs` holds the polynomial `exp2`, `log2`, `sin` and `tanh`, within 3e-7 of libm.
+- **Engine and Preset Changes**: the wet signal closes over 3 ms, the next engine starts from a clean slate, and it opens again. A preset also stops held voices.
+- **One State per Instance**: the drawn Floating Function, the preset name and the meters live in the parameter store (`Shared`). The first two are saved with the project.
+- **Chunk Lag**: `TDE`, `DR`, `TDC` and `CCC` are heard one chunk late and `DST` 10.7 ms late. This is **not** reported to the host as latency.
 - **6 Built-In Target Sources** (eliminating offline 2-file batching):
   `0: Delayed Self` · `1: Reversed Memory` · `2: Frozen Capture` · `3: Cross L/R` · `4: Internal DyFM` · `5: Tuned Noise` (envelope-gated AL 5 `AudioNoise` filtered through a Floating-Function-tracked SVF).
-- **I Ching 64-Hexagram Oracle (`iching.rs`)**: Homage to AL 1.004's `i` key / `EasterPram`. Maps all 64 King Wen hexagrams to deterministic PRNG seeds and divinatory parameter mutations.
-- **Safety**: `NoDenormals` (FTZ/DAZ on x86_64 & aarch64), non-finite input sanitization (`NaN`/`Inf` -> `0.0`), soft output safety ceiling (`±2.0` tanh-limited / `±4.0` hard guard), sleep-on-silence for idle CPU, instant 1-block **PANIC** (UI button + parameter + MIDI CC 120).
+- **I Ching 64-Hexagram Oracle (`iching.rs`)**: Homage to AL 1.004's `i` key / `EasterPram`. Maps all 64 King Wen hexagrams to deterministic PRNG seeds. Every reset throws the same dice again, so two bounces of a project match.
+- **Safety**: `NoDenormals` (FTZ/DAZ on x86_64 & aarch64), non-finite input sanitization (`NaN`/`Inf` -> `0.0`), soft output safety ceiling (`±2.0` tanh-limited / `±4.0` hard guard), sleep-on-silence for idle CPU, instant **PANIC** (UI button + parameter + MIDI CC 120): 150 ms of exact silence with every memory cleared, then the sound returns by itself.
 
 ---
 

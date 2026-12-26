@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+use argeiphontes::denormals::NoDenormals;
 use argeiphontes::dsp::{ArgeiphontesEngine, UiTelemetry};
 use argeiphontes::params::{ArgeiphontesParams, PROCESSOR_CODES};
 use argeiphontes::presets::{FACTORY_PRESETS, apply_preset, preset_to_toml};
@@ -157,6 +158,27 @@ fn run_bench() {
         );
     }
 
+    // The heaviest thing a player can ask for: a full hand of FM, alone and through CAE
+    for (name, proc_idx) in [("8 VOX", 0), ("8V>CAE", 14)] {
+        let params = ArgeiphontesParams::default();
+        params.processor.set_value(proc_idx);
+        params.dyfm_mode.set_value(2);
+        params.synth_feed.set_value(true);
+        engine.reset();
+        for v in 0..8 {
+            engine.handle_note_on(48 + 4 * v, 0.8, &params);
+        }
+        let t0 = Instant::now();
+        for (((il, ir), ol), or) in
+            in_l.chunks(block).zip(in_r.chunks(block)).zip(out_l.chunks_mut(block)).zip(out_r.chunks_mut(block))
+        {
+            engine.process_block(il, ir, ol, or, &params, Some(&telemetry));
+        }
+        let xrt = seconds as f64 / t0.elapsed().as_secs_f64();
+        println!("{name:<8} {:>10.2} {xrt:>9.1}x {:>9.3}%", seconds as f64 * 1000.0 / xrt, 100.0 / xrt);
+        engine.handle_all_notes_off();
+    }
+
     // Idle sleep-on-silence benchmark
     let zeros = vec![0.0_f32; total];
     params.processor.set_value(1);
@@ -199,6 +221,8 @@ fn run_bench() {
 }
 
 fn main() {
+    // The plugin runs flush-to-zero; so does everything measured here
+    let _guard = NoDenormals::new();
     let args: Vec<String> = env::args().collect();
     if args.len() >= 2 && args[1] == "--bench" {
         run_bench();

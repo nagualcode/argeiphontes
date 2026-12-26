@@ -119,6 +119,21 @@ jobs:
         shell: bash
         run: cargo truce build ${{ matrix.formats }} --verbose
 
+      - name: Validate the Audio Unit
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R "target/bundles/Argeiphontes Lyre.component" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -strict -v aumf ArLy JdSn
+          codesign --verify --deep --strict --verbose=2 "target/bundles/Argeiphontes Lyre.component"
+
+      - name: Measure speed
+        shell: bash
+        run: cargo run --release --locked --bin argeiphontes-render -- --bench
+
       - name: Build standalone application
         shell: bash
         run: cargo build --release --locked --no-default-features --features standalone --bin argeiphontes-standalone

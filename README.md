@@ -39,7 +39,9 @@ This plugin brings **sixteen curated engines from Argeïphontes Lyre 1.004, 2.0.
 - **Interactive Marigold Floating Function (`ff`):** Draw directly across the yellow musical staves to sculpt modulation trajectories or feed a live 400-point wavetable into `DyFM`, backed by all 5 `Quereechungke` modes (*Fixed, Rand 1..Max, Rand Min..Max, FF Curve, Strange Goat*).
 - **I Ching 64-Hexagram Oracle:** Cast any of the 64 King Wen hexagrams to deterministically seed every stochastic process and contour.
 - **3 Archival Palettes:** Switch between *Paper*, *Lamp*, and *Night* in any DAW window size (`Wide`, `Tall`, and `Slim` responsive layouts with adaptive 16-tab ribbon).
-- **Stage Safety:** Zero heap allocations on the audio thread (`rt-paranoid` verified), FTZ/DAZ denormals guard, sleep-on-silence, and instant 1-block **PANIC** (UI button + MIDI CC 120) plus All Notes Off (CC 123).
+- **Projects That Remember:** The curve you drew and the preset you picked are saved with the project, one set per instance. The same hexagram throws the same dice on every bounce.
+- **Light on Its Feet:** Every engine runs above 100x real time on one core of a 2.1 GHz Xeon, 8 voices of FM included (`--bench` prints yours).
+- **Stage Safety:** Zero heap allocations on the audio thread (`rt-paranoid` verified), FTZ/DAZ denormals guard, sleep-on-silence, sample-accurate notes, click-free changes of engine and preset, and **PANIC** (UI button + MIDI CC 120): 150 ms of nothing at all, then the sound comes back. All Notes Off is CC 123.
 
 ---
 

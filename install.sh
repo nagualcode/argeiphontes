@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_NAME="Argeiphontes Lyre"
 
-echo "Argeïphontes Lyre: summoning eleven classic Mac OS electroacoustic engines..."
+echo "Argeïphontes Lyre: summoning sixteen classic Mac OS electroacoustic engines..."
 
 mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
 mkdir -p "$HOME/Library/Audio/Plug-Ins/VST3"

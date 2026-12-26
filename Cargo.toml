@@ -1,10 +1,10 @@
 [package]
 name = "argeiphontes"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 authors = ["Jardim Sonoro", "nagualcode"]
 license = "MIT"
-description = "Modern real-time Rust recreation of Akira Rabelais's classic Mac OS Argeïphontes Lyre 1 & 2 electroacoustic processors"
+description = "Modern real-time Rust recreation of Akira Rabelais's classic Mac OS Argeïphontes Lyre 1–5 electroacoustic processors"
 repository = "https://github.com/nagualcode/argeiphontes"
 
 [lib]

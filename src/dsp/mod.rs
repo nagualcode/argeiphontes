@@ -1,9 +1,9 @@
 //! Unified real-time DSP engine and lock-free UI telemetry for Argeïphontes Lyre.
 //!
-//! Connects all 11 recovered classic Mac OS engines (AL 1.004 + AL 2.0.4) to a
-//! pre-allocated 2-second stereo circular memory, 5 built-in Target sources,
-//! lock-free Floating Function (`ff`), I Ching deterministic RNG seeding,
-//! sleep-on-silence, NaN/Inf sanitization, and instant Panic silencing.
+//! Connects all 16 recovered classic Mac OS engines (AL 1-5) to a pre-allocated
+//! 2-second stereo circular memory, 6 built-in Target sources, lock-free Floating
+//! Function (`ff`), I Ching deterministic RNG seeding, sleep-on-silence, NaN/Inf
+//! sanitization, and instant Panic silencing.
 
 pub mod addycyon;
 pub mod caelique;
