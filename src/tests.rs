@@ -11,10 +11,11 @@ use truce_core::PluginRuntime;
 use crate::dsp::addycyon::{JUST_INTONATION_RATIOS, eval_al5_wave, interp_4way};
 use crate::dsp::ccc::calc_differential;
 use crate::dsp::distorquere::{foldback, sixteensweet_sample};
-use crate::dsp::dsv::ChamberlinSvf;
+use crate::dsp::dsv::{ChamberlinSvf, SvfBank};
 use crate::dsp::dyfm::DyFmProcessor;
 use crate::dsp::er::chunk_ring_overlap_sample;
-use crate::dsp::fft::Radix2Fft;
+use crate::dsp::fastmath;
+use crate::dsp::fft::{MAX_FFT_SIZE, Radix2Fft};
 use crate::dsp::floating_fn::{FfMode, FloatingFunctionBank, eval_quereechungke};
 use crate::dsp::iching::hexagram;
 use crate::dsp::lq::LqProcessor;
@@ -376,6 +377,106 @@ fn dump_windows_match_classic_formulas() {
     fill_window(&mut w, 256, WindowType::Rabelais, &mut rng);
     let repeats = w.windows(2).filter(|p| (p[0] - p[1]).abs() < 1e-7).count();
     assert!(repeats > 100, "Rabelais S&H window should hold plateaus, got {repeats}");
+}
+
+// ── 3b. The fast paths say what the slow ones said ──────────────────────────
+
+#[test]
+fn fast_math_is_as_good_as_libm() {
+    let steps = 200_000;
+    let sweep = |lo: f32, hi: f32| (0..=steps).map(move |i| lo + (hi - lo) * i as f32 / steps as f32);
+    let rel = |a: f32, b: f64| ((a as f64 - b) / b).abs();
+    let abs = |a: f32, b: f64| (a as f64 - b).abs();
+
+    let worst = sweep(-14.0, 14.0).map(|x| rel(fastmath::exp2(x), (x as f64).exp2())).fold(0.0, f64::max);
+    assert!(worst < 2.0e-7, "exp2 off by {worst:e}");
+    assert_eq!(fastmath::exp2(0.0), 1.0, "no modulation must mean exactly no change");
+
+    let worst = sweep(1e-6, 1.6).map(|x| abs(fastmath::log2(x), (x as f64).log2())).fold(0.0, f64::max);
+    assert!(worst < 2.0e-6, "log2 off by {worst:e}");
+
+    let worst = sweep(0.0, 1.0)
+        .map(|u| abs(fastmath::sin_turns(u), (core::f64::consts::TAU * u as f64).sin()))
+        .fold(0.0, f64::max);
+    assert!(worst < 3.0e-7, "sin off by {worst:e}");
+
+    let worst = sweep(0.0, 1.0)
+        .map(|u| abs(fastmath::cosine_blend(u), 0.5 - 0.5 * (core::f64::consts::PI * u as f64).cos()))
+        .fold(0.0, f64::max);
+    assert!(worst < 2.0e-7, "cosine blend off by {worst:e}");
+
+    let worst = sweep(1e-6, 12.0).map(|x| rel(fastmath::tanh(x), (x as f64).tanh())).fold(0.0, f64::max);
+    assert!(worst < 3.0e-7, "tanh off by {worst:e}");
+    assert_eq!(fastmath::tanh(0.0), 0.0);
+    assert_eq!(fastmath::tanh(-2.0), -fastmath::tanh(2.0));
+}
+
+#[test]
+fn the_filter_bank_is_n_single_filters() {
+    const N: usize = 8;
+    let mut rng = KatunRng::new(5);
+    let mut bank = SvfBank::<N>::default();
+    let mut singles = [ChamberlinSvf::default(); N];
+    let f: [f32; N] = core::array::from_fn(|k| 0.01 + 0.18 * k as f32);
+    let q: [f32; N] = core::array::from_fn(|k| 0.05 + 0.1 * k as f32);
+    for i in 0..20_000 {
+        // Loud enough, now and then, to push the resonances into their saturator
+        let level = if (i / 1000) % 2 == 0 { 0.3 } else { 6.0 };
+        let x: [f32; N] = core::array::from_fn(|_| rng.next_bipolar() * level);
+        let (hp, notch) = bank.tick(&x, &f, &q);
+        for k in 0..N {
+            let (lp1, hp1, bp1, notch1) = singles[k].tick(x[k], f[k], q[k]);
+            assert_eq!(bank.lp[k].to_bits(), lp1.to_bits());
+            assert_eq!(bank.bp[k].to_bits(), bp1.to_bits());
+            assert_eq!(hp[k].clamp(-4.0, 4.0).to_bits(), hp1.to_bits());
+            assert_eq!(notch[k].clamp(-4.0, 4.0).to_bits(), notch1.to_bits());
+        }
+    }
+}
+
+#[test]
+fn the_fft_matches_a_plain_radix_2_bit_for_bit() {
+    // Textbook butterflies with strided twiddles: slow, and beyond suspicion.
+    fn plain(re: &mut [f32], im: &mut [f32]) {
+        let n = re.len();
+        let bits = n.trailing_zeros();
+        for i in 0..n {
+            let j = i.reverse_bits() >> (usize::BITS - bits);
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+        }
+        let mut len = 2;
+        while len <= n {
+            for base in (0..n).step_by(len) {
+                for k in 0..len / 2 {
+                    let idx = k * (MAX_FFT_SIZE / len);
+                    let angle = -core::f32::consts::TAU * idx as f32 / MAX_FFT_SIZE as f32;
+                    let (wr, wi) = (angle.cos(), angle.sin());
+                    let (u, v) = (base + k, base + k + len / 2);
+                    let tr = wr * re[v] - wi * im[v];
+                    let ti = wr * im[v] + wi * re[v];
+                    re[v] = re[u] - tr;
+                    im[v] = im[u] - ti;
+                    re[u] += tr;
+                    im[u] += ti;
+                }
+            }
+            len *= 2;
+        }
+    }
+    let mut rng = KatunRng::new(11);
+    let fft = Radix2Fft::new();
+    for n in [2usize, 8, 512, 4096] {
+        let re: Vec<f32> = (0..n).map(|_| rng.next_bipolar()).collect();
+        let im: Vec<f32> = (0..n).map(|_| rng.next_bipolar()).collect();
+        let (mut a, mut b, mut c, mut d) = (re.clone(), im.clone(), re, im);
+        fft.fft_complex(&mut a, &mut b, n, false);
+        plain(&mut c, &mut d);
+        assert_eq!(a, c, "real part, n = {n}");
+        assert_eq!(b, d, "imaginary part, n = {n}");
+    }
 }
 
 #[test]

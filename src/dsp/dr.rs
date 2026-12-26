@@ -5,6 +5,7 @@
 //! with probability `prob` (1..100%), scaling chunk peak to target % (modulated by
 //! Floating Function), with optional 10% linear boundary smoothing ramps!
 
+use crate::dsp::fastmath::peak_abs;
 use crate::dsp::floating_fn::{FfMode, eval_quereechungke};
 use crate::dsp::rng::KatunRng;
 
@@ -74,13 +75,7 @@ impl DrProcessor {
         if n == 0 {
             return;
         }
-        let mut pk = 0.0_f32;
-        for &s in &src[..n] {
-            let a = s.abs();
-            if a > pk {
-                pk = a;
-            }
-        }
+        let pk = peak_abs(&src[..n]);
         let new_gain = if trigger && pk > floor_amp {
             (target_peak / pk).clamp(0.02, 16.0)
         } else {

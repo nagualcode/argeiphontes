@@ -1,6 +1,7 @@
 //! All 9 classic Argeïphontes Lyre 2.0.4 window functions recovered from
 //! `GetWindow` (`0x000172fc`) and `.ino` (`0x000178b8`) [DUMP].
 
+use crate::dsp::fastmath::peak_abs;
 use crate::dsp::rng::KatunRng;
 use core::f32::consts::{PI, TAU};
 
@@ -158,13 +159,7 @@ pub fn chunk_fade_in_out(buf: &mut [f32], fade_len: usize) {
 /// Peak normalization matching AL2 `.Fnorm` (`0x166d0`) with exact `0.005` floor [DUMP].
 #[inline]
 pub fn fnorm_in_place(buf: &mut [f32], floor: f32) -> f32 {
-    let mut peak = 0.0_f32;
-    for &s in buf.iter() {
-        let a = s.abs();
-        if a > peak {
-            peak = a;
-        }
-    }
+    let peak = peak_abs(buf);
     let denom = peak.max(floor.max(1e-5));
     let scale = 1.0 / denom;
     if peak > floor.max(1e-5) {

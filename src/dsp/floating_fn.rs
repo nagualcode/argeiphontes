@@ -73,6 +73,12 @@ impl FloatingFunctionBank {
         }
     }
 
+    /// Copy the contour out of its atomics, once per slice.
+    #[inline]
+    pub fn snapshot(&self) -> [f32; FF_KNOTS] {
+        core::array::from_fn(|i| self.get_knot(i))
+    }
+
     /// Sample the Floating Function at normalized phase `t in [0, 1]` using
     /// linear interpolation across the 64 knots (equivalent to 400-pt lookup).
     #[inline]
@@ -157,6 +163,15 @@ impl Default for FloatingFunctionBank {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// [`FloatingFunctionBank::sample`] on a snapshot, for a phase already in `[0, 1)`.
+#[inline(always)]
+pub fn sample_knots(knots: &[f32; FF_KNOTS], phase: f32) -> f32 {
+    let p = phase * (FF_KNOTS - 1) as f32;
+    let i0 = (p as usize).min(FF_KNOTS - 2);
+    let frac = p - i0 as f32;
+    knots[i0] + (knots[i0 + 1] - knots[i0]) * frac
 }
 
 /// Evaluates AL 2.0.4's `Quereechungke` modulation across `[lo, hi]` [DUMP].

@@ -9,6 +9,8 @@
 //! - Both Center Frequency and Q damping are continuously modulated by the Marigold Floating
 //!   Function (`ff`), matching AL 5's `DynamicStateVeryabyll_center_Function:` & `q_Function:`.
 
+use crate::dsp::fastmath::exp2;
+
 /// Single-channel Chamberlin SVF matching `_svfA` (`0x9a78d`) `[DUMP]`.
 #[derive(Clone, Copy, Default)]
 pub struct ChamberlinSvf {
@@ -62,18 +64,105 @@ impl ChamberlinSvf {
     }
 }
 
+/// `N` independent `_svfA` filters side by side, one per SIMD lane. Each lane does exactly
+/// what [`ChamberlinSvf::tick`] does (`the_filter_bank_is_n_single_filters`).
+#[derive(Clone, Copy)]
+pub struct SvfBank<const N: usize> {
+    pub bp: [f32; N],
+    pub lp: [f32; N],
+}
+
+impl<const N: usize> Default for SvfBank<N> {
+    fn default() -> Self {
+        Self {
+            bp: [0.0; N],
+            lp: [0.0; N],
+        }
+    }
+}
+
+impl<const N: usize> SvfBank<N> {
+    #[inline]
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// One tick on every lane; returns the raw `(high-pass, notch)` outputs. Low-pass and
+    /// band-pass are `self.lp` and `self.bp`.
+    #[inline(always)]
+    pub fn tick(&mut self, x: &[f32; N], f: &[f32; N], q: &[f32; N]) -> ([f32; N], [f32; N]) {
+        let mut hp = [0.0_f32; N];
+        let mut notch = [0.0_f32; N];
+        let mut hot = false;
+        for k in 0..N {
+            let lp = self.lp[k] + f[k] * self.bp[k];
+            hp[k] = x[k] - lp - q[k] * self.bp[k];
+            self.bp[k] += f[k] * hp[k];
+            notch[k] = hp[k] + lp;
+            self.lp[k] = lp.clamp(-4.0, 4.0);
+            hot |= self.bp[k].abs() > 2.5;
+        }
+        // The saturator only wakes when a resonance actually runs away.
+        if hot {
+            for b in &mut self.bp {
+                if b.abs() > 2.5 {
+                    *b = 2.5 * (*b * 0.4).tanh();
+                }
+            }
+        }
+        (hp, notch)
+    }
+
+    /// `rate` ticks with the input held, then the output picked by `mode`
+    /// (`0 = LP`, `1 = HP`, `2 = BP`, `3 = Notch`).
+    #[inline(always)]
+    pub fn tick_n(
+        &mut self,
+        x: &[f32; N],
+        f: &[f32; N],
+        q: &[f32; N],
+        rate: usize,
+        mode: i64,
+    ) -> [f32; N] {
+        let mut out = ([0.0_f32; N], [0.0_f32; N]);
+        for _ in 0..rate {
+            out = self.tick(x, f, q);
+        }
+        match mode {
+            0 => self.lp,
+            1 => out.0.map(|v| v.clamp(-4.0, 4.0)),
+            2 => self.bp,
+            _ => out.1.map(|v| v.clamp(-4.0, 4.0)),
+        }
+    }
+}
+
 pub struct DsvProcessor {
     sr: f32,
-    svf_l: ChamberlinSvf,
-    svf_r: ChamberlinSvf,
+    /// Left and right in lanes 0 and 1.
+    svf: SvfBank<2>,
+}
+
+/// Block-constant settings for [`DsvProcessor`].
+#[derive(Clone, Copy)]
+pub struct DsvSettings {
+    /// `0 = LP`, `1 = HP`, `2 = BP`, `3 = Notch`.
+    pub mode: i64,
+    /// Base centre frequency (`40..14000 Hz`).
+    pub center_hz: f32,
+    /// Damping percentage (`5..100`, lower = sharper, `[DUMP]` `q = q_pct * 0.01`).
+    pub q_pct: f32,
+    /// Oversampling factor `1..=5`.
+    pub rate: usize,
+    /// Floating Function modulation depth (`0..100%`).
+    pub ff_mod_pct: f32,
 }
 
 impl DsvProcessor {
     pub fn new() -> Self {
         Self {
             sr: 48000.0,
-            svf_l: ChamberlinSvf::default(),
-            svf_r: ChamberlinSvf::default(),
+            svf: SvfBank::default(),
         }
     }
 
@@ -82,44 +171,37 @@ impl DsvProcessor {
     }
 
     pub fn reset(&mut self) {
-        self.svf_l.reset();
-        self.svf_r.reset();
+        self.svf.reset();
     }
 
-    /// Processes a stereo sample pair through AL 3/5 `Symple Dynamic State Veryabyll`.
-    /// - `mode`: `0=LP`, `1=HP`, `2=BP`, `3=Notch`
-    /// - `center_hz`: base center frequency (`40..14000 Hz`)
-    /// - `q_pct`: damping percentage (`5..100`, lower = sharper resonance, `[DUMP]` `q = q_pct * 0.01`)
-    /// - `rate`: oversampling factor `1..=5` (`1x..5x`)
-    /// - `ff_mod`: Floating Function modulation depth (`0..100%`)
-    /// - `ff_val`: current Floating Function value `[0, 1]`
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub fn process_sample(
+    /// Stereo block through AL 3/5 `Symple Dynamic State Veryabyll`.
+    pub fn process_block(
         &mut self,
-        in_l: f32,
-        in_r: f32,
-        mode: i64,
-        center_hz: f32,
-        q_pct: f32,
-        rate: usize,
-        ff_mod_pct: f32,
-        ff_val: f32,
-    ) -> (f32, f32) {
-        let mod_amt = (ff_mod_pct * 0.01).clamp(0.0, 1.0);
-        // Exponential frequency sweep around center_hz (+/- 2.5 octaves at 100% FF mod)
-        let ff_oct = (ff_val - 0.5) * 5.0 * mod_amt;
-        let fc_l = (center_hz * 2.0_f32.powf(ff_oct)).clamp(25.0, self.sr * 0.44);
-        // Subtle stereo phase offset on R channel when FF modulation is active
-        let fc_r = (fc_l * (1.0 + 0.03 * mod_amt * (ff_val - 0.5))).clamp(25.0, self.sr * 0.44);
-
+        (in_l, in_r): (&[f32], &[f32]),
+        (out_l, out_r): (&mut [f32], &mut [f32]),
+        ff: &[f32],
+        s: DsvSettings,
+    ) {
+        let n = in_l.len();
+        let (in_r, out_l, out_r, ff) = (&in_r[..n], &mut out_l[..n], &mut out_r[..n], &ff[..n]);
+        let mod_amt = (s.ff_mod_pct * 0.01).clamp(0.0, 1.0);
+        let rate = s.rate.clamp(1, 5);
         // Exact AL5 damping law `[DUMP]`: q = q_percent * 0.01, modulated inversely by FF
-        let q_base = (q_pct * 0.01).clamp(0.05, 1.25);
-        let q_mod = (q_base * (1.0 - 0.55 * mod_amt * (ff_val - 0.5))).clamp(0.05, 1.35);
-
-        let out_l = self.svf_l.tick_oversampled(in_l, fc_l, q_mod, rate, self.sr, mode);
-        let out_r = self.svf_r.tick_oversampled(in_r, fc_r, q_mod, rate, self.sr, mode);
-        (out_l, out_r)
+        let q_base = (s.q_pct * 0.01).clamp(0.05, 1.25);
+        let fc_max = self.sr * 0.44;
+        let ticks_per_s = self.sr * rate as f32;
+        for i in 0..n {
+            // Exponential frequency sweep around center_hz (+/- 2.5 octaves at 100% FF mod)
+            let ff_oct = (ff[i] - 0.5) * 5.0 * mod_amt;
+            let fc_l = (s.center_hz * exp2(ff_oct)).clamp(25.0, fc_max);
+            // Subtle stereo phase offset on R channel when FF modulation is active
+            let fc_r = (fc_l * (1.0 + 0.03 * mod_amt * (ff[i] - 0.5))).clamp(25.0, fc_max);
+            let q = (q_base * (1.0 - 0.55 * mod_amt * (ff[i] - 0.5))).clamp(0.05, 1.35);
+            let f = [fc_l, fc_r].map(|fc| (core::f32::consts::TAU * fc / ticks_per_s).clamp(0.0005, 1.45));
+            let y = self.svf.tick_n(&[in_l[i], in_r[i]], &f, &[q, q], rate, s.mode);
+            out_l[i] = y[0];
+            out_r[i] = y[1];
+        }
     }
 }
 

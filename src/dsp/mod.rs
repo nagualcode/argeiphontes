@@ -13,6 +13,7 @@ pub mod dr;
 pub mod dsv;
 pub mod dyfm;
 pub mod er;
+pub mod fastmath;
 pub mod fft;
 pub mod floating_fn;
 pub mod iching;
@@ -30,19 +31,19 @@ pub mod windows;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use truce::prelude::*;
 
-use crate::dsp::addycyon::AddycyonProcessor;
-use crate::dsp::caelique::CaeliqueProcessor;
+use crate::dsp::addycyon::{AddycyonProcessor, AddycyonSettings};
+use crate::dsp::caelique::{CaeliqueProcessor, CaeliqueSettings};
 use crate::dsp::ccc::CccProcessor;
 use crate::dsp::distorquere::DistorquereProcessor;
 use crate::dsp::dr::DrProcessor;
-use crate::dsp::dsv::{ChamberlinSvf, DsvProcessor};
-use crate::dsp::dyfm::DyFmProcessor;
+use crate::dsp::dsv::{ChamberlinSvf, DsvProcessor, DsvSettings};
+use crate::dsp::dyfm::{DyFmProcessor, DyFmSettings};
 use crate::dsp::er::ErProcessor;
-use crate::dsp::floating_fn::{FfMode, FloatingFunctionBank};
+use crate::dsp::floating_fn::{FfMode, FloatingFunctionBank, sample_knots};
 use crate::dsp::iching::hexagram_seed;
 use crate::dsp::lq::LqProcessor;
 use crate::dsp::md::MdProcessor;
-use crate::dsp::odranoel::OdranoelProcessor;
+use crate::dsp::odranoel::{OdranoelProcessor, OdranoelSettings};
 use crate::dsp::rng::KatunRng;
 use crate::dsp::rpy::RpyProcessor;
 use crate::dsp::tdc::TdcProcessor;
@@ -54,7 +55,12 @@ use crate::params::ArgeiphontesParams;
 
 /// 2.0 seconds @ 192 kHz stereo circular memory (pre-allocated once in `new()`).
 const MAX_HIST_LEN: usize = 384_000;
+/// Longest run of samples the engines see at once: parameters, the Floating Function
+/// contour and filter constants are read once per slice instead of once per sample.
+pub const SLICE: usize = 64;
 pub const SCOPE_POINTS: usize = 128;
+/// AL 5's `AudioNoise`, 2009.
+const NOISE_SEED: u64 = 0x2009_0507;
 
 /// Lock-free telemetry and shared Floating Function contour between DSP and GUI.
 pub struct UiTelemetry {
@@ -160,6 +166,8 @@ pub struct ArgeiphontesEngine {
     noise_svf_l: ChamberlinSvf,
     noise_svf_r: ChamberlinSvf,
     noise_env: f32,
+    /// The Tuned Noise target throws its own dice, so it never disturbs an engine's.
+    noise_rng: KatunRng,
     tde: TdeProcessor,
     tdm: TdmProcessor,
     md: MdProcessor,
@@ -206,6 +214,7 @@ impl ArgeiphontesEngine {
             noise_svf_l: ChamberlinSvf::default(),
             noise_svf_r: ChamberlinSvf::default(),
             noise_env: 0.0,
+            noise_rng: KatunRng::new(NOISE_SEED),
             tde: TdeProcessor::new(),
             tdm: TdmProcessor::new(),
             md: MdProcessor::new(),
@@ -421,442 +430,20 @@ impl ArgeiphontesEngine {
             return;
         }
 
-        let ff_bank = telemetry.map(|t| &t.ff).unwrap_or(&self.local_ff);
-
-        // Sync FF wavetable into DyFM if selected
-        let dyfm_wave = params.dyfm_wave.value().clamp(0, 6) as usize;
-        let target_src = params.target_source.value().clamp(0, 5) as usize;
-        if dyfm_wave == 5 && (proc_idx == 0 || feed_synth_into_fx || target_src == 4) {
-            self.dyfm.sync_ff_table(ff_bank);
-            self.target_dyfm.sync_ff_table(ff_bank);
-        }
-
-        // Read block parameters
-        let window = WindowType::from_index(params.window.value());
-        let ff_mode = FfMode::from_index(params.ff_mode.value());
-        let ff_rate = params.ff_rate_hz.value();
-        let target_delay_ms = params.target_delay_ms.value();
-        let mix = (params.mix.value() * 0.01).clamp(0.0, 1.0);
-        let out_gain = 10.0_f32.powf(params.output_gain.value() * 0.05);
-
-        let dyfm_mode = params.dyfm_mode.value().clamp(0, 2) as usize;
-        let dyfm_oct = params.dyfm_carrier_oct.value();
-        let dyfm_ratio = params.dyfm_mod_ratio.value();
-        let dyfm_idx = params.dyfm_index.value();
-        let dyfm_tuning = params.dyfm_tuning.value().clamp(0, 2) as usize;
-        let dyfm_exp = params.dyfm_exp.value();
-        let dyfm_atk = params.dyfm_attack_ms.value();
-        let dyfm_rel = params.dyfm_release_ms.value();
-
-        let tde_flavor = params.tde_flavor.value().clamp(0, 4) as usize;
-        let tde_chunk_ms = params.tde_chunk_ms.value();
-        let tde_min_ms = params.tde_min_ms.value();
-        let tde_depth = params.tde_depth.value() * 0.01;
-        let tde_floor_db = params.tde_floor_db.value();
-
-        let tdm_era = params.tdm_era.value().clamp(0, 1) as usize;
-        let tdm_type = params.tdm_type.value().clamp(0, 4) as usize;
-        let tdm_omega = params.tdm_omega.value();
-        let tdm_delta = params.tdm_delta_emph.value();
-        let tdm_leak = params.tdm_leak.value();
-        let tdm_ff_mod = params.tdm_ff_mod.value();
-
-        let md_era = params.md_era.value().clamp(0, 1) as usize;
-        let md_gens = params.md_generations.value().clamp(1, 12) as usize;
-        let md_span = params.md_span_ms.value();
-        let md_db = params.md_db_step.value();
-        let md_chaos = params.md_chaos.value();
-
-        let vk_mode = params.vk_mode.value().clamp(0, 3) as usize;
-        let vk_pa = params.vk_prob_a.value();
-        let vk_pb = params.vk_prob_b.value();
-        let vk_off = params.vk_spin_offset.value();
-        let vk_rat = params.vk_spin_ratio.value();
-
-        let er_chunk = params.er_chunk_ms.value();
-        let er_ovlp = params.er_overlap_pct.value();
-        let er_fade = params.er_fade_pct.value();
-        let er_ring = params.er_ring_overlap.value();
-        let er_rand = params.er_random_read.value();
-
-        let dr_chunk = params.dr_chunk_ms.value();
-        let dr_prob = params.dr_prob.value();
-        let dr_tgt = params.dr_target_pct.value();
-        let dr_smooth = params.dr_smooth.value();
-        let dr_floor = params.dr_floor_db.value();
-
-        let ccc_fft = params.ccc_fft_size.value().clamp(0, 3) as usize;
-        let ccc_diff = params.ccc_diff.value();
-        let ccc_floor = params.ccc_norm_floor.value();
-        let ccc_tilt = params.ccc_ir_tilt.value();
-
-        let rpy_mode = params.rpy_mode.value().clamp(0, 3) as usize;
-        let rpy_thresh = params.rpy_thresh.value();
-        let rpy_tol = params.rpy_tol.value();
-        let rpy_run = params.rpy_min_run_ms.value();
-        let rpy_smooth = params.rpy_smooth_splice.value();
-
-        let tdc_chunk = params.tdc_chunk_ms.value();
-        let tdc_thresh = params.tdc_thresh_db.value();
-        let tdc_ratio = params.tdc_ratio.value();
-        let tdc_inv = params.tdc_classic_invert.value();
-
-        let lq_grain = params.lq_grain_ms.value();
-        let lq_op = params.lq_op_mode.value().clamp(0, 21) as usize;
-        let lq_premix = params.lq_premix.value();
-        let lq_stutter = params.lq_stutter_prob.value();
-        let lq_density = params.lq_density.value();
-
-        // AL 3–5 engines
-        let dsv_mode = params.dsv_mode.value().clamp(0, 3);
-        let dsv_rate = (params.dsv_rate.value().clamp(0, 4) + 1) as usize;
-        let dsv_center = params.dsv_center_hz.value();
-        let dsv_q = params.dsv_q_pct.value();
-        let dsv_ff = params.dsv_ff_mod.value();
-
-        let add_wave = params.add_wave.value().clamp(0, 2);
-        let add_interp = params.add_interp.value().clamp(0, 3);
-        let add_deriv = params.add_deriv.value().clamp(0, 11);
-        let add_freq = params.add_freq_hz.value();
-        let add_stride = params.add_stride.value().clamp(1, 48) as usize;
-        let add_fb = params.add_aside_fb.value();
-
-        let odr_topo = params.odr_topo.value().clamp(0, 3);
-        let odr_ftype = params.odr_ftype.value().clamp(0, 3);
-        let odr_len = params.odr_length_ms.value();
-        let odr_red = params.odr_reduction.value();
-        let odr_fc = params.odr_fc_hz.value();
-        let odr_sep = params.odr_separation.value();
-
-        let cae_band = params.cae_band.value().clamp(0, 3);
-        let cae_dens = params.cae_density.value().clamp(2, 8) as usize;
-        let cae_whirl = params.cae_whirl_hz.value();
-        let cae_khz = params.cae_khz_max.value();
-        let cae_fund = params.cae_fund_gain.value();
-        let cae_disjoin = params.cae_stereo_disjoin.value();
-
-        let dst_mode = params.dst_mode.value().clamp(0, 5);
-        let dst_crest = params.dst_crest.value();
-        let dst_trough = params.dst_trough.value();
-        let dst_plat = params.dst_plateau.value() * 0.01;
-        let dst_opaque = params.dst_opaque.value();
-
-        let delay_samps =
-            ((target_delay_ms * 0.001 * self.sr) as usize).clamp(32, self.hist_len - 32);
-        let ff_inc = ff_rate / self.sr;
-        let hist_len = self.hist_len;
-        let needs_target = matches!(proc_idx, 2 | 3 | 4 | 7 | 8);
-
         let mut out_peak = 0.0_f32;
-
-        for i in 0..n {
-            // Advance Floating Function phase
-            self.ff_phase = (self.ff_phase + ff_inc).fract();
-            let ff_val = ff_bank.sample(self.ff_phase);
-
-            // External track audio + optional 8-voice polyphonic DyFM synth feed into engines 1..=15!
-            let (mut dry_l, mut dry_r) = (sanitize(in_l[i]), sanitize(in_r[i]));
-            if feed_synth_into_fx {
-                let (sl, sr_s) = self.dyfm.render_poly_synth(
-                    dyfm_oct,
-                    dyfm_ratio,
-                    dyfm_idx,
-                    dyfm_wave,
-                    dyfm_tuning,
-                    dyfm_exp,
-                    dyfm_drone,
-                    dyfm_atk,
-                    dyfm_rel,
-                    ff_val,
-                );
-                dry_l = (dry_l + sl).clamp(-1.5, 1.5);
-                dry_r = (dry_r + sr_s).clamp(-1.5, 1.5);
-            }
-
-            // Record into 2-second circular memory unless frozen
-            if !freeze {
-                self.hist_l[self.hist_write] = dry_l;
-                self.hist_r[self.hist_write] = dry_r;
-                self.hist_write = (self.hist_write + 1) % hist_len;
-                if self.hist_filled < hist_len {
-                    self.hist_filled += 1;
-                }
-            }
-
-            // Synthesize / fetch secondary Target stream when needed by dual-stream processors
-            let (tgt_l, tgt_r) = if needs_target {
-                let filled = self.hist_filled.max(1);
-                match target_src {
-                    0 => {
-                        let eff_d = if filled > delay_samps {
-                            delay_samps
-                        } else {
-                            (filled / 2).max(1)
-                        };
-                        let idx = (self.hist_write + hist_len - eff_d) % hist_len;
-                        (self.hist_l[idx], self.hist_r[idx])
-                    }
-                    1 => {
-                        let span = filled.min(hist_len);
-                        let back = (self.rev_read % span) + 1;
-                        self.rev_read = self.rev_read.wrapping_add(1) % span;
-                        let idx = (self.hist_write + hist_len - back) % hist_len;
-                        (self.hist_l[idx], self.hist_r[idx])
-                    }
-                    2 => {
-                        let loop_len = delay_samps.clamp(64, hist_len / 2).min(filled).max(1);
-                        let base = (self.hist_write + hist_len - loop_len) % hist_len;
-                        let idx = (base + (self.frozen_read % loop_len)) % hist_len;
-                        self.frozen_read = (self.frozen_read + 1) % loop_len;
-                        (self.hist_l[idx], self.hist_r[idx])
-                    }
-                    3 => {
-                        let want = (delay_samps / 4).max(1);
-                        let eff_d = if filled > want { want } else { (filled / 2).max(1) };
-                        let idx = (self.hist_write + hist_len - eff_d) % hist_len;
-                        (self.hist_r[idx], self.hist_l[idx])
-                    }
-                    4 => {
-                        // Internal DyFM synthesizer as target!
-                        self.target_dyfm.process_internal_target(
-                            dyfm_oct,
-                            dyfm_ratio,
-                            dyfm_idx,
-                            dyfm_wave,
-                            dyfm_tuning,
-                            dyfm_exp,
-                            ff_val,
-                        )
-                    }
-                    _ => {
-                        // Target 5: AL 5 `AudioNoise` / Tuned Noise (envelope-gated so silence stays dead quiet!)
-                        let dry_lv = dry_l.abs().max(dry_r.abs());
-                        let nc = if dry_lv > self.noise_env { 0.02 } else { 0.001 };
-                        self.noise_env += (dry_lv - self.noise_env) * nc;
-                        if self.noise_env > 1e-6 {
-                            let wl = self.rng.next_f32() * 2.0 - 1.0;
-                            let wr = self.rng.next_f32() * 2.0 - 1.0;
-                            let fc = (180.0 + ff_val * 5800.0).clamp(120.0, self.sr * 0.42);
-                            let nl = self.noise_svf_l.tick_oversampled(wl, fc, 0.25, 2, self.sr, 2);
-                            let nr = self.noise_svf_r.tick_oversampled(wr, fc * 1.03, 0.25, 2, self.sr, 2);
-                            let g = (self.noise_env * 2.2).min(0.85);
-                            (nl * g, nr * g)
-                        } else {
-                            (0.0, 0.0)
-                        }
-                    }
-                }
-            } else {
-                (dry_l, dry_r)
-            };
-
-            let (wet_l, wet_r) = match proc_idx {
-                0 => self.dyfm.process_sample(
-                    dry_l,
-                    dry_r,
-                    dyfm_mode,
-                    dyfm_oct,
-                    dyfm_ratio,
-                    dyfm_idx,
-                    dyfm_wave,
-                    dyfm_tuning,
-                    dyfm_exp,
-                    dyfm_drone,
-                    dyfm_atk,
-                    dyfm_rel,
-                    ff_val,
-                ),
-                1 => self.tde.process_sample(
-                    dry_l,
-                    dry_r,
-                    tde_flavor,
-                    tde_chunk_ms,
-                    tde_min_ms,
-                    tde_depth,
-                    tde_floor_db,
-                    &mut self.rng,
-                ),
-                2 => self.tdm.process_sample(
-                    dry_l,
-                    dry_r,
-                    tgt_l,
-                    tgt_r,
-                    tdm_era,
-                    tdm_type,
-                    tdm_omega,
-                    tdm_delta,
-                    tdm_leak,
-                    tdm_ff_mod,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                3 => self.md.process_sample(
-                    dry_l,
-                    dry_r,
-                    tgt_l,
-                    tgt_r,
-                    &self.hist_l[..hist_len],
-                    &self.hist_r[..hist_len],
-                    self.hist_write,
-                    md_era,
-                    md_gens,
-                    md_span,
-                    md_db,
-                    md_chaos,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                4 => self.vk.process_sample(
-                    dry_l,
-                    dry_r,
-                    tgt_l,
-                    tgt_r,
-                    vk_mode,
-                    vk_pa,
-                    vk_pb,
-                    vk_off,
-                    vk_rat,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                5 => self.er.process_sample(
-                    &self.hist_l[..hist_len],
-                    &self.hist_r[..hist_len],
-                    self.hist_write,
-                    self.hist_filled,
-                    er_chunk,
-                    er_ovlp,
-                    er_fade,
-                    er_ring,
-                    er_rand,
-                    ff_mode,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                6 => self.dr.process_sample(
-                    dry_l,
-                    dry_r,
-                    dr_chunk,
-                    dr_prob,
-                    dr_tgt,
-                    dr_smooth,
-                    dr_floor,
-                    ff_mode,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                7 => self.ccc.process_sample(
-                    dry_l,
-                    dry_r,
-                    tgt_l,
-                    tgt_r,
-                    ccc_fft,
-                    ccc_diff,
-                    ccc_floor,
-                    ccc_tilt,
-                    window,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                8 => self.rpy.process_sample(
-                    dry_l,
-                    dry_r,
-                    tgt_l,
-                    tgt_r,
-                    rpy_mode,
-                    rpy_thresh,
-                    rpy_tol,
-                    rpy_run,
-                    rpy_smooth,
-                    ff_val,
-                ),
-                9 => self.tdc.process_sample(
-                    dry_l,
-                    dry_r,
-                    tdc_chunk,
-                    tdc_thresh,
-                    tdc_ratio,
-                    tdc_inv,
-                    ff_val,
-                ),
-                10 => self.lq.process_sample(
-                    &self.hist_l[..hist_len],
-                    &self.hist_r[..hist_len],
-                    self.hist_write,
-                    lq_grain,
-                    lq_op,
-                    lq_premix,
-                    lq_stutter,
-                    lq_density,
-                    ff_mode,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                11 => self.dsv.process_sample(
-                    dry_l,
-                    dry_r,
-                    dsv_mode,
-                    dsv_center,
-                    dsv_q,
-                    dsv_rate,
-                    dsv_ff,
-                    ff_val,
-                ),
-                12 => self.addycyon.process_sample(
-                    dry_l,
-                    dry_r,
-                    add_wave,
-                    add_interp,
-                    add_freq,
-                    add_deriv,
-                    add_stride,
-                    add_fb,
-                    ff_val,
-                ),
-                13 => self.odranoel.process_sample(
-                    dry_l,
-                    dry_r,
-                    odr_topo,
-                    odr_ftype,
-                    odr_len,
-                    odr_red,
-                    odr_fc,
-                    odr_sep,
-                    ff_val,
-                ),
-                14 => self.caelique.process_sample(
-                    dry_l,
-                    dry_r,
-                    cae_band,
-                    cae_dens,
-                    cae_whirl,
-                    cae_khz,
-                    cae_fund,
-                    cae_disjoin,
-                    ff_val,
-                    &mut self.rng,
-                ),
-                _ => self.distorquere.process_sample(
-                    dry_l,
-                    dry_r,
-                    dst_mode,
-                    dst_crest,
-                    dst_trough,
-                    dst_plat,
-                    dst_opaque,
-                    ff_val,
-                ),
-            };
-
-            let yl = safety_limit((dry_l * (1.0 - mix) + wet_l * mix) * out_gain);
-            let yr = safety_limit((dry_r * (1.0 - mix) + wet_r * mix) * out_gain);
-            out_l[i] = yl;
-            out_r[i] = yr;
-
-            let pk = yl.abs().max(yr.abs());
-            if pk > out_peak {
-                out_peak = pk;
-            }
+        let mut pos = 0;
+        while pos < n {
+            let end = (pos + SLICE).min(n);
+            let pk = self.process_slice(
+                (&in_l[pos..end], &in_r[pos..end]),
+                (&mut out_l[pos..end], &mut out_r[pos..end]),
+                params,
+                telemetry.map(|t| &t.ff),
+                proc_idx,
+                feed_synth_into_fx,
+            );
+            out_peak = out_peak.max(pk);
+            pos = end;
         }
 
         self.total_samples = self.total_samples.wrapping_add(n as u32);
@@ -891,6 +478,344 @@ impl ArgeiphontesEngine {
                 slot.store(mono.to_bits(), Ordering::Relaxed);
             }
         }
+    }
+
+    /// At most [`SLICE`] samples through routing, one engine and the output stage.
+    /// Returns the output peak.
+    fn process_slice(
+        &mut self,
+        (in_l, in_r): (&[f32], &[f32]),
+        (out_l, out_r): (&mut [f32], &mut [f32]),
+        params: &ArgeiphontesParams,
+        ff_bank: Option<&FloatingFunctionBank>,
+        proc_idx: i64,
+        feed_synth_into_fx: bool,
+    ) -> f32 {
+        let n = in_l.len();
+        let sr = self.sr;
+        let hist_len = self.hist_len;
+        let ff_bank = ff_bank.unwrap_or(&self.local_ff);
+
+        // Floating Function contour over this slice
+        let knots = ff_bank.snapshot();
+        let ff_inc = params.ff_rate_hz.value() / sr;
+        let mut ff_buf = [0.0_f32; SLICE];
+        for v in &mut ff_buf[..n] {
+            let ph = self.ff_phase + ff_inc;
+            self.ff_phase = if ph >= 1.0 { ph - 1.0 } else { ph };
+            *v = sample_knots(&knots, self.ff_phase);
+        }
+        let ff = &ff_buf[..n];
+
+        let dyfm = DyFmSettings {
+            mode: params.dyfm_mode.value().clamp(0, 2) as usize,
+            carrier_oct: params.dyfm_carrier_oct.value(),
+            mod_ratio: params.dyfm_mod_ratio.value(),
+            index: params.dyfm_index.value(),
+            wave: params.dyfm_wave.value().clamp(0, 6) as usize,
+            tuning: params.dyfm_tuning.value().clamp(0, 2) as usize,
+            exp_fm: params.dyfm_exp.value(),
+            drone: params.dyfm_drone.value(),
+            attack_ms: params.dyfm_attack_ms.value(),
+            release_ms: params.dyfm_release_ms.value(),
+        };
+        let target_src = params.target_source.value().clamp(0, 5);
+        let needs_target = matches!(proc_idx, 2 | 3 | 4 | 7 | 8);
+        if dyfm.wave == 5 {
+            // Sync the drawn contour into DyFM's wavetable where something will play it
+            if proc_idx == 0 || feed_synth_into_fx {
+                self.dyfm.sync_ff_table(ff_bank);
+            }
+            if needs_target && target_src == 4 {
+                self.target_dyfm.sync_ff_table(ff_bank);
+            }
+        }
+
+        // External track audio + optional 8-voice polyphonic DyFM synth feed into engines 1..=15!
+        let (mut dry_l, mut dry_r) = ([0.0_f32; SLICE], [0.0_f32; SLICE]);
+        for i in 0..n {
+            dry_l[i] = sanitize(in_l[i]);
+            dry_r[i] = sanitize(in_r[i]);
+        }
+        if feed_synth_into_fx {
+            let (mut syn_l, mut syn_r) = ([0.0_f32; SLICE], [0.0_f32; SLICE]);
+            self.dyfm.render_poly((&mut syn_l, &mut syn_r), ff, &dyfm);
+            for i in 0..n {
+                dry_l[i] = (dry_l[i] + syn_l[i]).clamp(-1.5, 1.5);
+                dry_r[i] = (dry_r[i] + syn_r[i]).clamp(-1.5, 1.5);
+            }
+        }
+
+        // Where the circular memory's write head stands before this slice, and how far it moves
+        let head = self.hist_write;
+        let filled = self.hist_filled;
+        let step = usize::from(!params.freeze.value());
+        let head_at = |i: usize| (head + step * (i + 1)) % hist_len;
+        let filled_at = |i: usize| (filled + step * (i + 1)).min(hist_len);
+
+        // Record into the 2-second memory (unless frozen) and fetch the secondary Target
+        // stream when a dual-stream processor needs it
+        let delay_samps =
+            ((params.target_delay_ms.value() * 0.001 * sr) as usize).clamp(32, hist_len - 32);
+        let (mut tgt_l, mut tgt_r) = (dry_l, dry_r);
+        for i in 0..n {
+            if step == 1 {
+                self.hist_l[self.hist_write] = dry_l[i];
+                self.hist_r[self.hist_write] = dry_r[i];
+                self.hist_write = head_at(i);
+                self.hist_filled = filled_at(i);
+            }
+            if !needs_target || target_src > 3 {
+                continue;
+            }
+            let filled = self.hist_filled.max(1);
+            let short = |want: usize| if filled > want { want } else { (filled / 2).max(1) };
+            let back = match target_src {
+                0 => short(delay_samps),
+                1 => {
+                    let span = filled.min(hist_len);
+                    let back = (self.rev_read % span) + 1;
+                    self.rev_read = (self.rev_read + 1) % span;
+                    back
+                }
+                2 => {
+                    let loop_len = delay_samps.clamp(64, hist_len / 2).min(filled).max(1);
+                    let at = self.frozen_read % loop_len;
+                    self.frozen_read = (self.frozen_read + 1) % loop_len;
+                    loop_len - at
+                }
+                _ => short((delay_samps / 4).max(1)),
+            };
+            let idx = (self.hist_write + hist_len - back) % hist_len;
+            let (l, r) = (self.hist_l[idx], self.hist_r[idx]);
+            (tgt_l[i], tgt_r[i]) = if target_src == 3 { (r, l) } else { (l, r) };
+        }
+        if needs_target && target_src == 4 {
+            // Internal DyFM synthesizer as target!
+            self.target_dyfm.render_target((&mut tgt_l[..n], &mut tgt_r[..n]), ff, &dyfm);
+        } else if needs_target && target_src == 5 {
+            // AL 5 `AudioNoise` / Tuned Noise (envelope-gated so silence stays dead quiet!)
+            for i in 0..n {
+                let dry_lv = dry_l[i].abs().max(dry_r[i].abs());
+                let nc = if dry_lv > self.noise_env { 0.02 } else { 0.001 };
+                self.noise_env += (dry_lv - self.noise_env) * nc;
+                (tgt_l[i], tgt_r[i]) = if self.noise_env > 1e-6 {
+                    let fc = (180.0 + ff[i] * 5800.0).clamp(120.0, sr * 0.42);
+                    let nl = self.noise_svf_l.tick_oversampled(self.noise_rng.next_bipolar(), fc, 0.25, 2, sr, 2);
+                    let nr = self.noise_svf_r.tick_oversampled(self.noise_rng.next_bipolar(), fc * 1.03, 0.25, 2, sr, 2);
+                    let g = (self.noise_env * 2.2).min(0.85);
+                    (nl * g, nr * g)
+                } else {
+                    (0.0, 0.0)
+                };
+            }
+        }
+
+        let (dl, dr) = (&dry_l[..n], &dry_r[..n]);
+        let (tl, tr) = (&tgt_l[..n], &tgt_r[..n]);
+        let (hist_l, hist_r) = (&self.hist_l[..hist_len], &self.hist_r[..hist_len]);
+        let rng = &mut self.rng;
+        let ff_mode = FfMode::from_index(params.ff_mode.value());
+        let (mut wet_l, mut wet_r) = ([0.0_f32; SLICE], [0.0_f32; SLICE]);
+        let (wl, wr) = (&mut wet_l[..n], &mut wet_r[..n]);
+
+        match proc_idx {
+            0 => self.dyfm.process_block((dl, dr), (wl, wr), ff, &dyfm),
+            1 => {
+                let flavor = params.tde_flavor.value().clamp(0, 4) as usize;
+                let chunk_ms = params.tde_chunk_ms.value();
+                let min_ms = params.tde_min_ms.value();
+                let depth = params.tde_depth.value() * 0.01;
+                let floor_db = params.tde_floor_db.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self
+                        .tde
+                        .process_sample(dl[i], dr[i], flavor, chunk_ms, min_ms, depth, floor_db, rng);
+                }
+            }
+            2 => {
+                let era = params.tdm_era.value().clamp(0, 1) as usize;
+                let kind = params.tdm_type.value().clamp(0, 4) as usize;
+                let omega = params.tdm_omega.value();
+                let delta = params.tdm_delta_emph.value();
+                let leak = params.tdm_leak.value();
+                let ff_mod = params.tdm_ff_mod.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self.tdm.process_sample(
+                        dl[i], dr[i], tl[i], tr[i], era, kind, omega, delta, leak, ff_mod, ff[i], rng,
+                    );
+                }
+            }
+            3 => {
+                let era = params.md_era.value().clamp(0, 1) as usize;
+                let gens = params.md_generations.value().clamp(1, 12) as usize;
+                let span = params.md_span_ms.value();
+                let db = params.md_db_step.value();
+                let chaos = params.md_chaos.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self.md.process_sample(
+                        dl[i], dr[i], tl[i], tr[i], hist_l, hist_r, head_at(i), era, gens, span, db, chaos,
+                        ff[i], rng,
+                    );
+                }
+            }
+            4 => {
+                let mode = params.vk_mode.value().clamp(0, 3) as usize;
+                let pa = params.vk_prob_a.value();
+                let pb = params.vk_prob_b.value();
+                let off = params.vk_spin_offset.value();
+                let ratio = params.vk_spin_ratio.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self
+                        .vk
+                        .process_sample(dl[i], dr[i], tl[i], tr[i], mode, pa, pb, off, ratio, ff[i], rng);
+                }
+            }
+            5 => {
+                let chunk = params.er_chunk_ms.value();
+                let overlap = params.er_overlap_pct.value();
+                let fade = params.er_fade_pct.value();
+                let ring = params.er_ring_overlap.value();
+                let random = params.er_random_read.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self.er.process_sample(
+                        hist_l, hist_r, head_at(i), filled_at(i), chunk, overlap, fade, ring, random, ff_mode,
+                        ff[i], rng,
+                    );
+                }
+            }
+            6 => {
+                let chunk = params.dr_chunk_ms.value();
+                let prob = params.dr_prob.value();
+                let target = params.dr_target_pct.value();
+                let smooth = params.dr_smooth.value();
+                let floor = params.dr_floor_db.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self
+                        .dr
+                        .process_sample(dl[i], dr[i], chunk, prob, target, smooth, floor, ff_mode, ff[i], rng);
+                }
+            }
+            7 => {
+                let size = params.ccc_fft_size.value().clamp(0, 3) as usize;
+                let diff = params.ccc_diff.value();
+                let floor = params.ccc_norm_floor.value();
+                let tilt = params.ccc_ir_tilt.value();
+                let window = WindowType::from_index(params.window.value());
+                for i in 0..n {
+                    (wl[i], wr[i]) = self
+                        .ccc
+                        .process_sample(dl[i], dr[i], tl[i], tr[i], size, diff, floor, tilt, window, ff[i], rng);
+                }
+            }
+            8 => {
+                let mode = params.rpy_mode.value().clamp(0, 3) as usize;
+                let thresh = params.rpy_thresh.value();
+                let tol = params.rpy_tol.value();
+                let run = params.rpy_min_run_ms.value();
+                let smooth = params.rpy_smooth_splice.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self
+                        .rpy
+                        .process_sample(dl[i], dr[i], tl[i], tr[i], mode, thresh, tol, run, smooth, ff[i]);
+                }
+            }
+            9 => {
+                let chunk = params.tdc_chunk_ms.value();
+                let thresh = params.tdc_thresh_db.value();
+                let ratio = params.tdc_ratio.value();
+                let invert = params.tdc_classic_invert.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self
+                        .tdc
+                        .process_sample(dl[i], dr[i], chunk, thresh, ratio, invert, ff[i]);
+                }
+            }
+            10 => {
+                let grain = params.lq_grain_ms.value();
+                let op = params.lq_op_mode.value().clamp(0, 21) as usize;
+                let premix = params.lq_premix.value();
+                let stutter = params.lq_stutter_prob.value();
+                let density = params.lq_density.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self.lq.process_sample(
+                        hist_l, hist_r, head_at(i), grain, op, premix, stutter, density, ff_mode, ff[i], rng,
+                    );
+                }
+            }
+            11 => self.dsv.process_block(
+                (dl, dr),
+                (wl, wr),
+                ff,
+                DsvSettings {
+                    mode: params.dsv_mode.value().clamp(0, 3),
+                    center_hz: params.dsv_center_hz.value(),
+                    q_pct: params.dsv_q_pct.value(),
+                    rate: (params.dsv_rate.value().clamp(0, 4) + 1) as usize,
+                    ff_mod_pct: params.dsv_ff_mod.value(),
+                },
+            ),
+            12 => self.addycyon.process_block(
+                (dl, dr),
+                (wl, wr),
+                ff,
+                AddycyonSettings {
+                    wave: params.add_wave.value().clamp(0, 2),
+                    interp: params.add_interp.value().clamp(0, 3),
+                    base_hz: params.add_freq_hz.value(),
+                    derivation: params.add_deriv.value().clamp(0, 11),
+                    stride: params.add_stride.value().clamp(1, 48) as usize,
+                    aside_fb_pct: params.add_aside_fb.value(),
+                },
+            ),
+            13 => self.odranoel.process_block(
+                (dl, dr),
+                (wl, wr),
+                ff,
+                OdranoelSettings {
+                    topo: params.odr_topo.value().clamp(0, 3),
+                    ftype: params.odr_ftype.value().clamp(0, 3),
+                    length_ms: params.odr_length_ms.value(),
+                    reduction_pct: params.odr_reduction.value(),
+                    fc_hz: params.odr_fc_hz.value(),
+                    separation_pct: params.odr_separation.value(),
+                },
+            ),
+            14 => self.caelique.process_block(
+                (dl, dr),
+                (wl, wr),
+                ff,
+                CaeliqueSettings {
+                    band: params.cae_band.value().clamp(0, 3),
+                    density: params.cae_density.value().clamp(2, 8) as usize,
+                    whirl_hz: params.cae_whirl_hz.value(),
+                    khz_max: params.cae_khz_max.value(),
+                    fund_gain_pct: params.cae_fund_gain.value(),
+                    stereo_disjoin: params.cae_stereo_disjoin.value(),
+                },
+                rng,
+            ),
+            _ => {
+                let mode = params.dst_mode.value().clamp(0, 5);
+                let crest = params.dst_crest.value();
+                let trough = params.dst_trough.value();
+                let plateau = params.dst_plateau.value() * 0.01;
+                let opaque = params.dst_opaque.value();
+                for i in 0..n {
+                    (wl[i], wr[i]) = self
+                        .distorquere
+                        .process_sample(dl[i], dr[i], mode, crest, trough, plateau, opaque, ff[i]);
+                }
+            }
+        }
+
+        let mix = (params.mix.value() * 0.01).clamp(0.0, 1.0);
+        let out_gain = 10.0_f32.powf(params.output_gain.value() * 0.05);
+        for i in 0..n {
+            out_l[i] = safety_limit((dl[i] * (1.0 - mix) + wl[i] * mix) * out_gain);
+            out_r[i] = safety_limit((dr[i] * (1.0 - mix) + wr[i] * mix) * out_gain);
+        }
+        fastmath::peak_abs(out_l).max(fastmath::peak_abs(out_r))
     }
 }
 

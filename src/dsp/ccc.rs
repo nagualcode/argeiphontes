@@ -7,6 +7,7 @@
 //! - Impulse chunk windowed by any of all 9 AL 2.0.4 windows (including `Carte` & `Rabelais`)
 //! - Zero-padded radix-2 FFT convolution -> `.Fnorm` (exact `0.005` floor) -> fade -> OLA
 
+use crate::dsp::fastmath::peak_abs;
 use crate::dsp::fft::{MAX_FFT_SIZE, Radix2Fft};
 use crate::dsp::rng::KatunRng;
 use crate::dsp::windows::{WindowType, chunk_fade_in_out, fill_window, fnorm_in_place};
@@ -30,6 +31,8 @@ pub struct CccProcessor {
     in_tgt_l: Vec<f32>,
     in_tgt_r: Vec<f32>,
     win_buf: Vec<f32>,
+    /// What `win_buf` holds, when it is a window that never changes.
+    win_key: Option<(WindowType, usize)>,
     a_re: Vec<f32>,
     a_im: Vec<f32>,
     b_re: Vec<f32>,
@@ -51,6 +54,7 @@ impl CccProcessor {
             in_tgt_l: vec![0.0; MAX_FFT_SIZE],
             in_tgt_r: vec![0.0; MAX_FFT_SIZE],
             win_buf: vec![0.0; MAX_FFT_SIZE],
+            win_key: None,
             a_re: vec![0.0; MAX_FFT_SIZE],
             a_im: vec![0.0; MAX_FFT_SIZE],
             b_re: vec![0.0; MAX_FFT_SIZE],
@@ -101,14 +105,9 @@ impl CccProcessor {
         b_re[..fft_n].fill(0.0);
         b_im[..fft_n].fill(0.0);
 
-        let mut src_pk = 0.0_f32;
+        let src_pk = peak_abs(&src[..chunk_len]);
         for i in 0..chunk_len {
-            let s = src[i];
-            let a = s.abs();
-            if a > src_pk {
-                src_pk = a;
-            }
-            a_re[i] = s * win[i];
+            a_re[i] = src[i] * win[i];
             b_re[i] = tgt[i] * win[i];
         }
 
@@ -123,6 +122,8 @@ impl CccProcessor {
         // Complex spectral multiply with optional IR brightness tilt
         let half = fft_n / 2;
         let tilt = ir_tilt.clamp(-1.0, 1.0);
+        let (a_re, a_im) = (&mut a_re[..fft_n], &mut a_im[..fft_n]);
+        let (b_re, b_im) = (&b_re[..fft_n], &b_im[..fft_n]);
         for k in 0..fft_n {
             let bin_dist = if k <= half { k } else { fft_n - k };
             let bin_norm = bin_dist as f32 / half.max(1) as f32;
@@ -167,11 +168,6 @@ impl CccProcessor {
         rng: &mut KatunRng,
     ) -> (f32, f32) {
         let chunk_len = CCC_FFT_SIZES[fft_idx.min(3)];
-        let eff_diff = (differential * (0.65 + 0.7 * ff_val)).clamp(1.0, 100.0);
-        let (fade_pct, overlap_pct) = calc_differential(eff_diff);
-        let fade_len = ((chunk_len as f32 * fade_pct * 0.01) as usize).clamp(8, chunk_len / 2);
-        let overlap_len = ((chunk_len as f32 * overlap_pct * 0.01) as usize).clamp(0, chunk_len - 32);
-        let hop = (chunk_len - overlap_len).max(64);
 
         self.in_src_l[self.in_pos] = src_l;
         self.in_src_r[self.in_pos] = src_r;
@@ -180,7 +176,19 @@ impl CccProcessor {
         self.in_pos += 1;
 
         if self.in_pos >= chunk_len {
-            fill_window(&mut self.win_buf, chunk_len, window, rng);
+            let eff_diff = (differential * (0.65 + 0.7 * ff_val)).clamp(1.0, 100.0);
+            let (fade_pct, overlap_pct) = calc_differential(eff_diff);
+            let fade_len = ((chunk_len as f32 * fade_pct * 0.01) as usize).clamp(8, chunk_len / 2);
+            let overlap_len = ((chunk_len as f32 * overlap_pct * 0.01) as usize).clamp(0, chunk_len - 32);
+            let hop = (chunk_len - overlap_len).max(64);
+
+            // Seven of the nine windows are fixed curves; only Carte and Rabelais throw dice
+            let stochastic = matches!(window, WindowType::Carte | WindowType::Rabelais);
+            let key = (!stochastic).then_some((window, chunk_len));
+            if key.is_none() || key != self.win_key {
+                fill_window(&mut self.win_buf, chunk_len, window, rng);
+                self.win_key = key;
+            }
             let tilt = ir_tilt_pct * 0.01;
 
             // Left channel

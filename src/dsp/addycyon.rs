@@ -10,8 +10,11 @@
 //! - Each bank passes through Akira's exact 4-point sample-and-hold **4-way interpolator**
 //!   (`_theDialStirs` + `_yetNonePerceivesItMove`: `Linear`, `Cosine`, `Cubic`, `Hermite`).
 //! - Summed harmonic cloud feeds through the exact stereo feedback **`_muledelayl/r`** line!
+//!
+//! The six partials of both channels run side by side as twelve SIMD lanes.
 
-use crate::dsp::dsv::ChamberlinSvf;
+use crate::dsp::dsv::SvfBank;
+use crate::dsp::fastmath::{cosine_blend, sin_turns, tanh};
 
 /// Exact 12-tone 5-limit Just Intonation ratios recovered from `_calcjustintonationpitch` (`0x9af52`) `[DUMP]`.
 pub const JUST_INTONATION_RATIOS: [f64; 12] = [
@@ -57,7 +60,7 @@ pub fn interp_4way(mode: i64, y0: f32, y1: f32, y2: f32, y3: f32, mu: f32) -> f3
         }
         1 => {
             // _iCosine
-            let mu2 = (1.0 - (mu * core::f32::consts::PI).cos()) * 0.5;
+            let mu2 = cosine_blend(mu);
             y1 * (1.0 - mu2) + y2 * mu2
         }
         2 => {
@@ -86,49 +89,58 @@ pub fn interp_4way(mode: i64, y0: f32, y1: f32, y2: f32, y3: f32, mu: f32) -> f3
 
 const MAX_MULE_DELAY: usize = 96_000; // 0.5s @ 192 kHz, pre-allocated once
 const NUM_PARTIALS: usize = 6; // 3 fundamental banks + 3 derived Just-Intonation partials
+/// Left partials in lanes `0..6`, right partials in lanes `6..12`.
+const LANES: usize = 2 * NUM_PARTIALS;
 
+/// Sample-and-hold history of one bank, both channels.
 #[derive(Clone, Copy, Default)]
 struct InterpState {
-    hist: [f32; 4],
+    hist: [[f32; 4]; 2],
     count: usize,
 }
 
 impl InterpState {
     #[inline]
-    fn reset(&mut self) {
-        self.hist = [0.0; 4];
-        self.count = 0;
-    }
-
-    #[inline]
-    fn process(&mut self, x: f32, stride: usize, mode: i64) -> f32 {
-        let s = stride.max(1);
-        if s == 1 {
+    fn process(&mut self, x: [f32; 2], stride: usize, mode: i64) -> [f32; 2] {
+        if stride <= 1 {
             return x;
         }
         if self.count == 0 {
-            self.hist[0] = self.hist[1];
-            self.hist[1] = self.hist[2];
-            self.hist[2] = self.hist[3];
-            self.hist[3] = x;
+            for (h, x) in self.hist.iter_mut().zip(x) {
+                *h = [h[1], h[2], h[3], x];
+            }
         }
-        let mu = self.count as f32 / s as f32;
+        let mu = self.count as f32 / stride as f32;
         self.count += 1;
-        if self.count >= s {
+        if self.count >= stride {
             self.count = 0;
         }
-        interp_4way(mode, self.hist[0], self.hist[1], self.hist[2], self.hist[3], mu)
+        self.hist.map(|h| interp_4way(mode, h[0], h[1], h[2], h[3], mu))
     }
+}
+
+/// Block-constant settings for [`AddycyonProcessor`].
+#[derive(Clone, Copy)]
+pub struct AddycyonSettings {
+    /// `0 = Sine`, `1 = Square`, `2 = SinePulse`.
+    pub wave: i64,
+    /// `0 = Linear`, `1 = Cosine`, `2 = Cubic`, `3 = Hermite`.
+    pub interp: i64,
+    /// Fundamental bank frequency (`40..2000 Hz`).
+    pub base_hz: f32,
+    /// Just-Intonation derivation interval index (`0..11`, `[DUMP]`).
+    pub derivation: i64,
+    /// Interpolation hold stride (`1..48` samples).
+    pub stride: usize,
+    /// `_muledelay` feedback amount (`0..88%`).
+    pub aside_fb_pct: f32,
 }
 
 pub struct AddycyonProcessor {
     sr: f32,
-    phase_l: [f32; NUM_PARTIALS],
-    phase_r: [f32; NUM_PARTIALS],
-    svf_l: [ChamberlinSvf; NUM_PARTIALS],
-    svf_r: [ChamberlinSvf; NUM_PARTIALS],
-    interp_l: [InterpState; 3],
-    interp_r: [InterpState; 3],
+    phase: [f32; LANES],
+    svf: SvfBank<LANES>,
+    interp: [InterpState; 3],
     // Exact `_muledelayl` / `_muledelayr` ring buffers (pre-allocated in `new()`)
     mule_l: Vec<f32>,
     mule_r: Vec<f32>,
@@ -139,12 +151,9 @@ impl AddycyonProcessor {
     pub fn new() -> Self {
         Self {
             sr: 48000.0,
-            phase_l: [0.0; NUM_PARTIALS],
-            phase_r: [0.0; NUM_PARTIALS],
-            svf_l: [ChamberlinSvf::default(); NUM_PARTIALS],
-            svf_r: [ChamberlinSvf::default(); NUM_PARTIALS],
-            interp_l: [InterpState::default(); 3],
-            interp_r: [InterpState::default(); 3],
+            phase: [0.0; LANES],
+            svf: SvfBank::default(),
+            interp: [InterpState::default(); 3],
             mule_l: vec![0.0; MAX_MULE_DELAY],
             mule_r: vec![0.0; MAX_MULE_DELAY],
             mule_w: 0,
@@ -156,128 +165,114 @@ impl AddycyonProcessor {
     }
 
     pub fn reset(&mut self) {
-        self.phase_l = [0.0; NUM_PARTIALS];
-        self.phase_r = [0.0; NUM_PARTIALS];
-        for i in 0..NUM_PARTIALS {
-            self.svf_l[i].reset();
-            self.svf_r[i].reset();
-        }
-        for i in 0..3 {
-            self.interp_l[i].reset();
-            self.interp_r[i].reset();
-        }
+        self.phase = [0.0; LANES];
+        self.svf.reset();
+        self.interp = [InterpState::default(); 3];
         self.mule_l.fill(0.0);
         self.mule_r.fill(0.0);
         self.mule_w = 0;
     }
 
-    /// Processes a stereo sample pair through AL 5 `Addycyon`.
-    /// - `wave_type`: `0=Sine`, `1=Square`, `2=SinePulse`
-    /// - `interp_mode`: `0=Linear`, `1=Cosine`, `2=Cubic`, `3=Hermite`
-    /// - `base_hz`: fundamental bank frequency (`40..2400 Hz`)
-    /// - `derivation`: Just-Intonation derivation interval index (`0..11`, `[DUMP]`)
-    /// - `stride`: interpolation hold stride (`1..48` samples)
-    /// - `aside_fb`: `_muledelay` feedback / resonance amount (`0..90%`)
-    /// - `ff_val`: Floating Function `[0, 1]` modulating partial harmonic spread
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub fn process_sample(
+    /// Stereo block through AL 5 `Addycyon`. `ff` modulates the partials' harmonic spread.
+    pub fn process_block(
         &mut self,
-        in_l: f32,
-        in_r: f32,
-        wave_type: i64,
-        interp_mode: i64,
-        base_hz: f32,
-        derivation: i64,
-        stride: usize,
-        aside_fb_pct: f32,
-        ff_val: f32,
-    ) -> (f32, f32) {
+        (in_l, in_r): (&[f32], &[f32]),
+        (out_l, out_r): (&mut [f32], &mut [f32]),
+        ff: &[f32],
+        s: AddycyonSettings,
+    ) {
+        const GAINS: [f32; NUM_PARTIALS] = [0.42, 0.30, 0.22, 0.28, 0.20, 0.14];
+        const Q: [f32; LANES] = [0.35; LANES];
+
+        let n = in_l.len();
+        let (in_r, out_l, out_r, ff) = (&in_r[..n], &mut out_l[..n], &mut out_r[..n], &ff[..n]);
         let inv_sr = 1.0 / self.sr;
-        let ji_idx = (derivation.clamp(0, 11)) as usize;
-        let ji_ratio = JUST_INTONATION_RATIOS[ji_idx] as f32;
-        let ff_spread = 0.75 + 0.5 * ff_val;
-
-        // 3 primary harmonic banks (fundamental, fifth/JI, octave) + 3 derived JI overtones
-        let bank_mults: [f32; NUM_PARTIALS] = [
-            1.0,
-            1.5 * ff_spread,
-            2.0 * ff_spread,
-            ji_ratio,
-            ji_ratio * 1.5 * ff_spread,
-            ji_ratio * 2.0 * ff_spread,
-        ];
-        let bank_gains: [f32; NUM_PARTIALS] = [0.42, 0.30, 0.22, 0.28, 0.20, 0.14];
-
-        let mut bank_l = [0.0_f32; 3];
-        let mut bank_r = [0.0_f32; 3];
-
+        let f_max = self.sr * 0.42;
+        let ji = JUST_INTONATION_RATIOS[s.derivation.clamp(0, 11) as usize] as f32;
+        // 3 primary harmonic banks (fundamental, fifth, octave) + 3 derived JI overtones.
+        // The fundamentals hold still; the rest spread with the Floating Function.
+        let mults = [1.0, 1.5, 2.0, ji, ji * 1.5, ji * 2.0];
+        let spreads = [false, true, true, false, true, true];
+        let mut detune = [1.0_f32; LANES];
+        let mut gain = [0.0_f32; LANES];
         for p in 0..NUM_PARTIALS {
-            let mut f_hz = base_hz * bank_mults[p];
-            // Exact AL5 `_hardpunchertone` (`0xd0573`) rule: wrap frequencies > 10,000 Hz down by *0.5!
-            while f_hz > 10_000.0 {
-                f_hz *= 0.5;
-            }
-            let f_hz = f_hz.clamp(24.0, self.sr * 0.42);
-            let f_r = (f_hz * (1.0 + 0.0028 * (p as f32 + 1.0))).clamp(24.0, self.sr * 0.42);
-
-            // Bandpass-filter input around partial's frequency (per-partial SVF from 0xcfd6a!)
-            let svf_f = (core::f32::consts::TAU * f_hz * inv_sr * 0.5).clamp(0.001, 1.3);
-            let (_, _, bp_l, _) = self.svf_l[p].tick(in_l, svf_f, 0.35);
-            let (_, _, bp_r, _) = self.svf_r[p].tick(in_r, svf_f, 0.35);
-
-            // Advance partial oscillator
-            self.phase_l[p] += f_hz * inv_sr;
-            if self.phase_l[p] >= 1.0 {
-                self.phase_l[p] -= 1.0;
-            }
-            self.phase_r[p] += f_r * inv_sr;
-            if self.phase_r[p] >= 1.0 {
-                self.phase_r[p] -= 1.0;
-            }
-
-            let osc_l = eval_al5_wave(wave_type, self.phase_l[p]);
-            let osc_r = eval_al5_wave(wave_type, self.phase_r[p]);
-
-            // Combine filtered input modulation + ring-modulated harmonic partial
-            let sig_l = (bp_l * 0.55 + (in_l * 0.65 + bp_l * 0.85) * osc_l) * bank_gains[p];
-            let sig_r = (bp_r * 0.55 + (in_r * 0.65 + bp_r * 0.85) * osc_r) * bank_gains[p];
-
-            let b = p % 3;
-            bank_l[b] += sig_l;
-            bank_r[b] += sig_r;
+            detune[NUM_PARTIALS + p] = 1.0 + 0.0028 * (p as f32 + 1.0);
+            gain[p] = GAINS[p];
+            gain[NUM_PARTIALS + p] = GAINS[p];
         }
+        let strides: [usize; 3] = core::array::from_fn(|b| (s.stride + b * (s.stride / 3)).max(1));
 
-        // Apply 4-way sample-and-hold interpolation (`_yetNonePerceivesItMove`) per bank
-        let mut sum_l = 0.0_f32;
-        let mut sum_r = 0.0_f32;
-        for b in 0..3 {
-            let st = (stride + b * (stride / 3)).max(1);
-            sum_l += self.interp_l[b].process(bank_l[b], st, interp_mode);
-            sum_r += self.interp_r[b].process(bank_r[b], st, interp_mode);
-        }
-
-        // Exact `_muledelayl/r` (`0x9b07e`) stereo feedback delay!
-        let fb = (aside_fb_pct * 0.01).clamp(0.0, 0.88);
-        let delay_l = ((self.sr / base_hz.max(30.0)) * 4.0)
-            .clamp(32.0, (MAX_MULE_DELAY - 2) as f32) as usize;
+        // Exact `_muledelayl/r` (`0x9b07e`) stereo feedback delay
+        let fb = (s.aside_fb_pct * 0.01).clamp(0.0, 0.88);
+        let wet = 0.28 + 0.45 * fb;
+        let delay_l = ((self.sr / s.base_hz.max(30.0)) * 4.0).clamp(32.0, (MAX_MULE_DELAY - 2) as f32) as usize;
         let delay_r = ((delay_l as f32 * 1.135) as usize).min(MAX_MULE_DELAY - 2);
 
-        let rl = (self.mule_w + MAX_MULE_DELAY - delay_l) % MAX_MULE_DELAY;
-        let rr = (self.mule_w + MAX_MULE_DELAY - delay_r) % MAX_MULE_DELAY;
-        let d_l = self.mule_l[rl];
-        let d_r = self.mule_r[rr];
+        for i in 0..n {
+            let ff_spread = 0.75 + 0.5 * ff[i];
+            let mut hz = [0.0_f32; NUM_PARTIALS];
+            for p in 0..NUM_PARTIALS {
+                let f = s.base_hz * (mults[p] * if spreads[p] { ff_spread } else { 1.0 });
+                // Exact AL5 `_hardpunchertone` (`0xd0573`) rule: frequencies > 10,000 Hz drop an octave
+                let f = if f > 10_000.0 { f * 0.5 } else { f };
+                hz[p] = f.clamp(24.0, f_max);
+            }
 
-        // Soft-saturate feedback loop for unconditional stability
-        let next_l = (sum_l + d_l * fb).tanh();
-        let next_r = (sum_r + d_r * fb).tanh();
-        self.mule_l[self.mule_w] = next_l;
-        self.mule_r[self.mule_w] = next_r;
-        self.mule_w = (self.mule_w + 1) % MAX_MULE_DELAY;
+            // Bandpass-filter the input around each partial (per-partial SVF from 0xcfd6a)
+            let mut x = [0.0_f32; LANES];
+            let mut f = [0.0_f32; LANES];
+            for p in 0..NUM_PARTIALS {
+                let c = (core::f32::consts::TAU * hz[p] * inv_sr * 0.5).clamp(0.001, 1.3);
+                f[p] = c;
+                f[NUM_PARTIALS + p] = c;
+                x[p] = in_l[i];
+                x[NUM_PARTIALS + p] = in_r[i];
+            }
+            self.svf.tick(&x, &f, &Q);
 
-        let out_l = (sum_l * 0.72 + d_l * (0.28 + 0.45 * fb)).clamp(-1.8, 1.8);
-        let out_r = (sum_r * 0.72 + d_r * (0.28 + 0.45 * fb)).clamp(-1.8, 1.8);
-        (out_l, out_r)
+            // Advance the partial oscillators
+            let mut u = [0.0_f32; LANES];
+            for k in 0..LANES {
+                let f = (hz[k % NUM_PARTIALS] * detune[k]).min(f_max);
+                let ph = self.phase[k] + f * inv_sr;
+                self.phase[k] = if ph >= 1.0 { ph - 1.0 } else { ph };
+                u[k] = self.phase[k];
+            }
+            let osc: [f32; LANES] = match s.wave {
+                0 => u.map(sin_turns),
+                1 => u.map(|u| if u < 0.5 { 1.0 } else { -1.0 }),
+                _ => u.map(|u| if u <= 0.5 { 2.0 * u - 1.0 } else { -sin_turns(u) }),
+            };
+
+            // Filtered input + ring-modulated harmonic partial
+            let mut sig = [0.0_f32; LANES];
+            for k in 0..LANES {
+                let bp = self.svf.bp[k];
+                sig[k] = (bp * 0.55 + (x[k] * 0.65 + bp * 0.85) * osc[k]) * gain[k];
+            }
+
+            // 4-way sample-and-hold interpolation (`_yetNonePerceivesItMove`) per bank
+            let mut sum = [0.0_f32; 2];
+            for b in 0..3 {
+                let bank = [sig[b] + sig[b + 3], sig[b + 6] + sig[b + 9]];
+                let y = self.interp[b].process(bank, strides[b], s.interp);
+                sum[0] += y[0];
+                sum[1] += y[1];
+            }
+
+            let w = self.mule_w;
+            let rl = if w >= delay_l { w - delay_l } else { w + MAX_MULE_DELAY - delay_l };
+            let rr = if w >= delay_r { w - delay_r } else { w + MAX_MULE_DELAY - delay_r };
+            let d_l = self.mule_l[rl];
+            let d_r = self.mule_r[rr];
+            // Soft-saturate the feedback loop for unconditional stability
+            self.mule_l[w] = tanh(sum[0] + d_l * fb);
+            self.mule_r[w] = tanh(sum[1] + d_r * fb);
+            self.mule_w = if w + 1 == MAX_MULE_DELAY { 0 } else { w + 1 };
+
+            out_l[i] = (sum[0] * 0.72 + d_l * wet).clamp(-1.8, 1.8);
+            out_r[i] = (sum[1] * 0.72 + d_r * wet).clamp(-1.8, 1.8);
+        }
     }
 }
 

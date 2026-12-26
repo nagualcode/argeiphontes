@@ -10,77 +10,70 @@
 //!   wires 4 to 7 coprime-length echo cells in Akira's alternating `e0 - e1` differential pairs
 //!   and `m + e2`, `m2 - e3` series cascades, with stereo `separation` offsets between L and R!
 
-use crate::dsp::dsv::ChamberlinSvf;
+//!
+//! Cells that hear the network at the same instant tick together, both channels at once:
+//! cell `c` of the left channel is lane `2c`, of the right channel lane `2c + 1`.
+
+use crate::dsp::dsv::SvfBank;
 
 const NUM_ECHOES: usize = 7;
+const LANES: usize = 2 * NUM_ECHOES;
 /// Up to ~0.75 s per echo cell @ 48 kHz (or ~0.19 s @ 192 kHz), pre-allocated once.
 const MAX_CELL_DELAY: usize = 36_000;
+/// Damping of every in-loop filter.
+const LOOP_Q: f32 = 0.55;
 
 /// Coprime prime-derived length ratios honoring `OdranoelChushin::euclidselements::` (`PrimeA/B/C`) `[DUMP]`.
 const PRIME_RATIOS_L: [f32; NUM_ECHOES] = [1.000, 1.193, 1.417, 1.691, 2.011, 2.389, 2.833];
 const PRIME_RATIOS_R: [f32; NUM_ECHOES] = [1.031, 1.237, 1.471, 1.747, 2.069, 2.447, 2.903];
 
-struct CaretakerCell {
-    buf: Vec<f32>,
-    write: usize,
-    svf: ChamberlinSvf,
+/// Block-constant settings for [`OdranoelProcessor`].
+#[derive(Clone, Copy)]
+pub struct OdranoelSettings {
+    /// `0 = 4-Echo Diff`, `1 = 5-Echo Cascade`, `2 = 6-Echo Parallel`, `3 = 7-Echo Labyrinth`.
+    pub topo: i64,
+    /// `0 = LP`, `1 = HP`, `2 = BP`, `3 = Notch`.
+    pub ftype: i64,
+    /// Base prime delay length (`12..240 ms`, times prime ratios up to ~700 ms).
+    pub length_ms: f32,
+    /// Feedback reduction (`10..88%`).
+    pub reduction_pct: f32,
+    /// In-loop SVF cutoff (`120..12000 Hz`, modulated by the Floating Function).
+    pub fc_hz: f32,
+    /// Stereo L/R prime separation (`0..100%`).
+    pub separation_pct: f32,
 }
 
-impl CaretakerCell {
-    fn new() -> Self {
-        Self {
-            buf: vec![0.0; MAX_CELL_DELAY],
-            write: 0,
-            svf: ChamberlinSvf::default(),
-        }
-    }
-
-    fn reset(&mut self) {
-        self.buf.fill(0.0);
-        self.write = 0;
-        self.svf.reset();
-    }
-
-    /// Exact `TheCaretaker::Itsallforgottennow:::` (`0x1c444e`) in O(1) circular-buffer form `[DUMP]`.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn tick(&mut self, input: f32, delay_samps: usize, reduction: f32, fc_hz: f32, q: f32, ftype: i64, sr: f32) -> f32 {
-        let d = delay_samps.clamp(8, MAX_CELL_DELAY - 2);
-        let read = (self.write + MAX_CELL_DELAY - d) % MAX_CELL_DELAY;
-        let raw_delayed = self.buf[read];
-        // In-loop SVF filter (`LP / HP / BP / Notch`)
-        let filtered = self.svf.tick_oversampled(raw_delayed, fc_hz, q, 2, sr, ftype);
-        let y = (filtered * reduction).clamp(-2.0, 2.0);
-        // Exact feedback write `buf[0] = input + y` with soft-saturation safety
-        let fb_in = input + y;
-        self.buf[self.write] = if fb_in.abs() > 1.25 {
-            1.25 * (fb_in * 0.8).tanh()
-        } else {
-            fb_in
-        };
-        self.write = (self.write + 1) % MAX_CELL_DELAY;
-        y
-    }
+/// What each lane needs for one block: tap position, loop gain and filter tuning.
+struct Tuning {
+    delay: [usize; LANES],
+    gain: [f32; LANES],
+    fc_scale: [f32; LANES],
+    fc_floor: f32,
+    ticks_per_s: f32,
+    ftype: i64,
 }
 
 pub struct OdranoelProcessor {
     sr: f32,
-    cells_l: Vec<CaretakerCell>,
-    cells_r: Vec<CaretakerCell>,
+    /// One ring per lane, `MAX_CELL_DELAY` apart, all sharing `write`.
+    ring: Vec<f32>,
+    /// How much of each ring holds sound from this performance; older samples read as silence.
+    filled: [usize; LANES],
+    write: usize,
+    lp: [f32; LANES],
+    bp: [f32; LANES],
 }
 
 impl OdranoelProcessor {
     pub fn new() -> Self {
-        let mut cells_l = Vec::with_capacity(NUM_ECHOES);
-        let mut cells_r = Vec::with_capacity(NUM_ECHOES);
-        for _ in 0..NUM_ECHOES {
-            cells_l.push(CaretakerCell::new());
-            cells_r.push(CaretakerCell::new());
-        }
         Self {
             sr: 48000.0,
-            cells_l,
-            cells_r,
+            ring: vec![0.0; LANES * MAX_CELL_DELAY],
+            filled: [0; LANES],
+            write: 0,
+            lp: [0.0; LANES],
+            bp: [0.0; LANES],
         }
     }
 
@@ -89,101 +82,149 @@ impl OdranoelProcessor {
     }
 
     pub fn reset(&mut self) {
-        for c in &mut self.cells_l {
-            c.reset();
-        }
-        for c in &mut self.cells_r {
-            c.reset();
-        }
+        // Forgetting is enough: no need to wipe two megabytes on the audio thread.
+        self.filled = [0; LANES];
+        self.write = 0;
+        self.lp = [0.0; LANES];
+        self.bp = [0.0; LANES];
     }
 
-    /// Processes a stereo sample pair through AL 5 `Odranoel` (*L'œil sans yeux*).
-    /// - `topo`: `0 = 4-Echo Diff`, `1 = 5-Echo Cascade`, `2 = 6-Echo Parallel`, `3 = 7-Echo Labyrinth`
-    /// - `ftype`: `0 = LP`, `1 = HP`, `2 = BP`, `3 = Notch`
-    /// - `length_ms`: base prime delay length (`12..250 ms`, multiplied by prime ratios up to ~700 ms!)
-    /// - `reduction_pct`: feedback reduction (`10..88%`)
-    /// - `fc_hz`: in-loop SVF cutoff (`120..12000 Hz`, modulated by Floating Function)
-    /// - `separation_pct`: stereo L/R prime separation (`0..100%`)
-    /// - `ff_val`: Floating Function `[0, 1]`
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub fn process_sample(
-        &mut self,
-        in_l: f32,
-        in_r: f32,
-        topo: i64,
-        ftype: i64,
-        length_ms: f32,
-        reduction_pct: f32,
-        fc_hz: f32,
-        separation_pct: f32,
-        ff_val: f32,
-    ) -> (f32, f32) {
-        let base_samps = (length_ms * 0.001 * self.sr).clamp(16.0, 12_000.0);
-        let sep = (separation_pct * 0.01).clamp(0.0, 1.0);
-        let red = (reduction_pct * 0.01).clamp(0.05, 0.88);
-        // Subtle FF modulation on the in-loop SVF cutoff
-        let fc_mod = (fc_hz * (0.65 + 0.7 * ff_val)).clamp(80.0, self.sr * 0.42);
-        let q = 0.55_f32;
-
-        let run_net = |cells: &mut [CaretakerCell], x: f32, ratios_a: &[f32; 7], ratios_b: &[f32; 7]| -> f32 {
-            let mut d = [0usize; NUM_ECHOES];
-            for i in 0..NUM_ECHOES {
-                let r = ratios_a[i] * (1.0 - sep) + ratios_b[i] * sep;
-                d[i] = ((base_samps * r) as usize).clamp(16, MAX_CELL_DELAY - 2);
+    /// `N` echo cells from lane `at` on: `TheCaretaker::Itsallforgottennow:::` (`0x1c444e`)
+    /// in O(1) circular-buffer form `[DUMP]`.
+    #[inline(always)]
+    fn tick<const N: usize>(&mut self, at: usize, input: [f32; N], fc_mod: f32, t: &Tuning) -> [f32; N] {
+        let mut svf = SvfBank::<N>::default();
+        svf.lp.copy_from_slice(&self.lp[at..at + N]);
+        svf.bp.copy_from_slice(&self.bp[at..at + N]);
+        let mut heard = [0.0_f32; N];
+        let mut f = [0.0_f32; N];
+        for k in 0..N {
+            let d = t.delay[at + k];
+            let read = if self.write >= d { self.write - d } else { self.write + MAX_CELL_DELAY - d };
+            if d <= self.filled[at + k] {
+                heard[k] = self.ring[(at + k) * MAX_CELL_DELAY + read];
             }
-            match topo {
+            let fc = (fc_mod * t.fc_scale[at + k]).max(t.fc_floor);
+            f[k] = (core::f32::consts::TAU * fc / t.ticks_per_s).clamp(0.0005, 1.45);
+        }
+        // In-loop SVF filter (`LP / HP / BP / Notch`), 2x oversampled
+        let y = svf.tick_n(&heard, &f, &[LOOP_Q; N], 2, t.ftype);
+        self.lp[at..at + N].copy_from_slice(&svf.lp);
+        self.bp[at..at + N].copy_from_slice(&svf.bp);
+        let mut out = [0.0_f32; N];
+        for k in 0..N {
+            out[k] = (y[k] * t.gain[at + k]).clamp(-2.0, 2.0);
+            // Exact feedback write `buf[0] = input + y` with soft-saturation safety
+            let fb_in = input[k] + out[k];
+            self.ring[(at + k) * MAX_CELL_DELAY + self.write] = if fb_in.abs() > 1.25 {
+                1.25 * (fb_in * 0.8).tanh()
+            } else {
+                fb_in
+            };
+            self.filled[at + k] = (self.filled[at + k] + 1).min(MAX_CELL_DELAY);
+        }
+        out
+    }
+
+    /// Stereo block through AL 5 `Odranoel` (*L'œil sans yeux*).
+    pub fn process_block(
+        &mut self,
+        (in_l, in_r): (&[f32], &[f32]),
+        (out_l, out_r): (&mut [f32], &mut [f32]),
+        ff: &[f32],
+        s: OdranoelSettings,
+    ) {
+        let n = in_l.len();
+        let (in_r, out_l, out_r, ff) = (&in_r[..n], &mut out_l[..n], &mut out_r[..n], &ff[..n]);
+        let base_samps = (s.length_ms * 0.001 * self.sr).clamp(16.0, 12_000.0);
+        let sep = (s.separation_pct * 0.01).clamp(0.0, 1.0);
+        let red = (s.reduction_pct * 0.01).clamp(0.05, 0.88);
+
+        // Per-cell loop gain and filter scale of each topology
+        let (gains, scales): ([f32; NUM_ECHOES], [f32; NUM_ECHOES]) = match s.topo {
+            0 => ([1.0, 0.96, 0.92, 0.88, 0.0, 0.0, 0.0], [1.0, 0.92, 0.85, 0.78, 0.0, 0.0, 0.0]),
+            1 => ([1.0, 0.95, 0.92, 0.90, 0.86, 0.0, 0.0], [1.0, 0.9, 0.82, 0.76, 0.7, 0.0, 0.0]),
+            2 => (
+                core::array::from_fn(|i| 1.0 - 0.04 * i as f32),
+                core::array::from_fn(|i| 1.0 - 0.07 * i as f32),
+            ),
+            _ => ([1.0, 0.96, 0.93, 0.90, 0.88, 0.85, 0.82], [1.0, 0.94, 0.88, 0.82, 0.75, 0.68, 0.60]),
+        };
+        let cells = match s.topo {
+            0 => 4,
+            1 => 5,
+            2 => 6,
+            _ => 7,
+        };
+        let mut t = Tuning {
+            delay: [16; LANES],
+            gain: [0.0; LANES],
+            fc_scale: [0.0; LANES],
+            fc_floor: if s.topo == 2 { 80.0 } else { 0.0 },
+            ticks_per_s: self.sr * 2.0,
+            ftype: s.ftype,
+        };
+        for c in 0..NUM_ECHOES {
+            for ch in 0..2 {
+                let right = if ch == 0 { PRIME_RATIOS_L[c] } else { PRIME_RATIOS_R[c] };
+                let ratio = PRIME_RATIOS_L[c] * (1.0 - sep) + right * sep;
+                let k = 2 * c + ch;
+                t.delay[k] = ((base_samps * ratio) as usize).clamp(16, MAX_CELL_DELAY - 2);
+                t.gain[k] = red * gains[c];
+                t.fc_scale[k] = scales[c];
+                if c >= cells {
+                    // A cell that joins later starts empty instead of replaying an old tail
+                    self.filled[k] = 0;
+                }
+            }
+        }
+
+        for i in 0..n {
+            let (l, r) = (in_l[i], in_r[i]);
+            // Subtle FF modulation on the in-loop SVF cutoff
+            let fc = (s.fc_hz * (0.65 + 0.7 * ff[i])).clamp(80.0, self.sr * 0.42);
+            let y: [f32; 2] = match s.topo {
                 0 => {
                     // Exact 4-echo differential topology from 0x43149 `[DUMP]`:
                     // m = e0(x) - e1(x); m2 = m + e2(m); out = m2 - e3(m2)
-                    let e0 = cells[0].tick(x, d[0], red, fc_mod, q, ftype, self.sr);
-                    let e1 = cells[1].tick(x, d[1], red * 0.96, fc_mod * 0.92, q, ftype, self.sr);
-                    let m = (e0 - e1) * 0.707;
-                    let e2 = cells[2].tick(m, d[2], red * 0.92, fc_mod * 0.85, q, ftype, self.sr);
-                    let m2 = (m + e2) * 0.707;
-                    let e3 = cells[3].tick(m2, d[3], red * 0.88, fc_mod * 0.78, q, ftype, self.sr);
-                    (m2 - e3) * 0.78
+                    let e = self.tick::<4>(0, [l, r, l, r], fc, &t);
+                    let m = [(e[0] - e[2]) * 0.707, (e[1] - e[3]) * 0.707];
+                    let e2 = self.tick::<2>(4, m, fc, &t);
+                    let m2 = [(m[0] + e2[0]) * 0.707, (m[1] + e2[1]) * 0.707];
+                    let e3 = self.tick::<2>(6, m2, fc, &t);
+                    core::array::from_fn(|c| (m2[c] - e3[c]) * 0.78)
                 }
                 1 => {
                     // 5-echo alternating series/parallel cascade
-                    let e0 = cells[0].tick(x, d[0], red, fc_mod, q, ftype, self.sr);
-                    let e1 = cells[1].tick(x, d[1], red * 0.95, fc_mod * 0.9, q, ftype, self.sr);
-                    let e2 = cells[2].tick(x, d[2], red * 0.92, fc_mod * 0.82, q, ftype, self.sr);
-                    let bus = (e0 - e1 + e2) * 0.58;
-                    let e3 = cells[3].tick(bus, d[3], red * 0.90, fc_mod * 0.76, q, ftype, self.sr);
-                    let e4 = cells[4].tick(bus - e3 * 0.5, d[4], red * 0.86, fc_mod * 0.7, q, ftype, self.sr);
-                    (bus + e3 * 0.65 - e4 * 0.65) * 0.75
+                    let e = self.tick::<6>(0, [l, r, l, r, l, r], fc, &t);
+                    let bus: [f32; 2] = core::array::from_fn(|c| (e[c] - e[2 + c] + e[4 + c]) * 0.58);
+                    let e3 = self.tick::<2>(6, bus, fc, &t);
+                    let e4 = self.tick::<2>(8, core::array::from_fn(|c| bus[c] - e3[c] * 0.5), fc, &t);
+                    core::array::from_fn(|c| (bus[c] + e3[c] * 0.65 - e4[c] * 0.65) * 0.75)
                 }
                 2 => {
                     // 6-echo lush parallel differential bank
-                    let mut sum = 0.0_f32;
-                    for i in 0..6 {
-                        let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-                        let g = red * (1.0 - 0.04 * i as f32);
-                        let fc_i = (fc_mod * (1.0 - 0.07 * i as f32)).max(80.0);
-                        sum += sign * cells[i].tick(x, d[i], g, fc_i, q, ftype, self.sr);
-                    }
-                    sum * 0.45
+                    let e = self.tick::<12>(0, core::array::from_fn(|k| if k % 2 == 0 { l } else { r }), fc, &t);
+                    core::array::from_fn(|c| {
+                        (e[c] - e[2 + c] + e[4 + c] - e[6 + c] + e[8 + c] - e[10 + c]) * 0.45
+                    })
                 }
                 _ => {
                     // 7-echo Labyrinth: 4 parallel primes -> 3 cascaded differential diffusers
-                    let p0 = cells[0].tick(x, d[0], red, fc_mod, q, ftype, self.sr);
-                    let p1 = cells[1].tick(x, d[1], red * 0.96, fc_mod * 0.94, q, ftype, self.sr);
-                    let p2 = cells[2].tick(x, d[2], red * 0.93, fc_mod * 0.88, q, ftype, self.sr);
-                    let p3 = cells[3].tick(x, d[3], red * 0.90, fc_mod * 0.82, q, ftype, self.sr);
-                    let a = (p0 - p1) * 0.62;
-                    let b = (p2 + p3) * 0.62;
-                    let c4 = cells[4].tick(a, d[4], red * 0.88, fc_mod * 0.75, q, ftype, self.sr);
-                    let c5 = cells[5].tick(b, d[5], red * 0.85, fc_mod * 0.68, q, ftype, self.sr);
-                    let c6 = cells[6].tick((c4 - c5) * 0.65, d[6], red * 0.82, fc_mod * 0.60, q, ftype, self.sr);
-                    (a * 0.45 + b * 0.45 + c4 * 0.4 - c5 * 0.4 + c6 * 0.55) * 0.72
+                    let p = self.tick::<8>(0, [l, r, l, r, l, r, l, r], fc, &t);
+                    let a: [f32; 2] = core::array::from_fn(|c| (p[c] - p[2 + c]) * 0.62);
+                    let b: [f32; 2] = core::array::from_fn(|c| (p[4 + c] + p[6 + c]) * 0.62);
+                    let d = self.tick::<4>(8, [a[0], a[1], b[0], b[1]], fc, &t);
+                    let c6 = self.tick::<2>(12, core::array::from_fn(|c| (d[c] - d[2 + c]) * 0.65), fc, &t);
+                    core::array::from_fn(|c| {
+                        (a[c] * 0.45 + b[c] * 0.45 + d[c] * 0.4 - d[2 + c] * 0.4 + c6[c] * 0.55) * 0.72
+                    })
                 }
-            }
-        };
-
-        let out_l = run_net(&mut self.cells_l, in_l, &PRIME_RATIOS_L, &PRIME_RATIOS_L);
-        let out_r = run_net(&mut self.cells_r, in_r, &PRIME_RATIOS_L, &PRIME_RATIOS_R);
-        (out_l.clamp(-1.8, 1.8), out_r.clamp(-1.8, 1.8))
+            };
+            self.write = if self.write + 1 == MAX_CELL_DELAY { 0 } else { self.write + 1 };
+            out_l[i] = y[0].clamp(-1.8, 1.8);
+            out_r[i] = y[1].clamp(-1.8, 1.8);
+        }
     }
 }
 

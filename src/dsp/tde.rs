@@ -10,6 +10,7 @@
 //! 3: Vext Eroysion (parallel non-recursive Fibonacci layer accumulation)
 //! 4: Negatif Eroysion (signed squaring `x * |x|`, inverse erosion)
 
+use crate::dsp::fastmath::peak_abs;
 use crate::dsp::rng::KatunRng;
 use core::f32::consts::PI;
 
@@ -109,13 +110,7 @@ impl TdeProcessor {
         let num_scales = Self::fibonacci_scales(n, min_len, &mut scales);
 
         // Quick silence gate: never lift absolute noise floor when source chunk is quiet
-        let mut chunk_peak = 0.0_f32;
-        for &s in &src[..n] {
-            let a = s.abs();
-            if a > chunk_peak {
-                chunk_peak = a;
-            }
-        }
+        let chunk_peak = peak_abs(&src[..n]);
         if chunk_peak < floor_amp {
             dst[..n].copy_from_slice(&src[..n]);
             return;
@@ -136,13 +131,7 @@ impl TdeProcessor {
                     while pos < n {
                         let end = (pos + win).min(n);
                         if deterministic || rng.chance(prob) {
-                            let mut pk = 0.0_f32;
-                            for &s in &dst[pos..end] {
-                                let a = s.abs();
-                                if a > pk {
-                                    pk = a;
-                                }
-                            }
+                            let pk = peak_abs(&dst[pos..end]);
                             if pk > floor_amp {
                                 let target_scale = (chunk_peak.max(0.55) / pk).min(24.0);
                                 let gain = 1.0 + (target_scale - 1.0) * depth;
@@ -165,18 +154,12 @@ impl TdeProcessor {
                     while pos < n {
                         let end = (pos + win).min(n);
                         if rng.chance(prob) {
-                            let mut pk = 0.0_f32;
-                            for &s in &dst[pos..end] {
-                                let a = s.abs();
-                                if a > pk {
-                                    pk = a;
-                                }
-                            }
+                            let pk = peak_abs(&dst[pos..end]);
                             if pk > floor_amp {
                                 // [DUMP] 32767.0 / max_abs quantized Q15 overdrive
                                 let scale_q15 = ((32767.0 / pk) * drive).min(32767.0 * 16.0);
                                 for s in &mut dst[pos..end] {
-                                    let q = (*s * scale_q15).clamp(-32767.0, 32767.0).trunc();
+                                    let q = (*s * scale_q15).clamp(-32767.0, 32767.0) as i32 as f32;
                                     *s = (q / 32767.0) * 0.72;
                                 }
                             }
@@ -194,13 +177,7 @@ impl TdeProcessor {
                     let mut pos = 0usize;
                     while pos < n {
                         let end = (pos + win).min(n);
-                        let mut pk = 0.0_f32;
-                        for &s in &work[pos..end] {
-                            let a = s.abs();
-                            if a > pk {
-                                pk = a;
-                            }
-                        }
+                        let pk = peak_abs(&work[pos..end]);
                         if pk > floor_amp {
                             let g = 1.0 + ((chunk_peak.max(0.55) / pk).min(20.0) - 1.0) * depth;
                             for i in pos..end {
@@ -223,13 +200,7 @@ impl TdeProcessor {
                     let mut pos = 0usize;
                     while pos < n {
                         let end = (pos + win).min(n);
-                        let mut pk = 0.0_f32;
-                        for &s in &dst[pos..end] {
-                            let a = s.abs();
-                            if a > pk {
-                                pk = a;
-                            }
-                        }
+                        let pk = peak_abs(&dst[pos..end]);
                         if pk > floor_amp {
                             let inv_pk = 1.0 / pk;
                             for s in &mut dst[pos..end] {
