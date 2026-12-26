@@ -655,6 +655,34 @@ fn turning_a_chunk_length_does_not_tear_the_sound() {
     }
 }
 
+#[test]
+fn distorquere_with_nothing_to_fold_returns_every_cycle_whole() {
+    let chord: Vec<f32> = (0..96000)
+        .map(|i| {
+            let t = i as f32 / 48000.0;
+            [220.0_f32, 277.2, 329.6, 659.3].iter().map(|f| 0.12 * (core::f32::consts::TAU * f * t).sin()).sum()
+        })
+        .collect();
+    let params = ArgeiphontesParams::default();
+    params.processor.set_value(15);
+    params.dst_mode.set_value(0);
+    params.dst_crest.set_value(1.0);
+    params.dst_trough.set_value(1.0);
+    params.dst_plateau.set_value(0.0);
+    // The engine ends in a DC blocker: put the reference through the same one
+    let (mut x1, mut y1) = (0.0_f32, 0.0_f32);
+    let reference: Vec<f32> = chord
+        .iter()
+        .map(|&x| {
+            let y = x - x1 + 0.995 * y1;
+            (x1, y1) = (x, y);
+            y
+        })
+        .collect();
+    let e = error_at_lag(&reference, &through(&params, &chord), 512);
+    assert!(e < 1e-4, "off by {e}");
+}
+
 // ── 3. White-Box [DUMP] DSP Formula Verification Tests ──────────────────────
 
 #[test]

@@ -13,7 +13,9 @@
 
 use crate::dsp::dsv::ChamberlinSvf;
 
-const MAX_CYCLE_LEN: usize = 2048;
+/// A wave-cycle longer than this is cut, in seconds (512 samples at 48 kHz). It is also how
+/// late the transformed cycles are heard.
+const MAX_CYCLE_SECONDS: f32 = 512.0 / 48_000.0;
 
 /// Exact `_foldback(x, thresh)` (`0x9b325`) `[DUMP]`:
 /// `| |fmod(x - t, 4t)| - 2t | - t` when `|x| > t`.
@@ -43,8 +45,10 @@ struct DistorquereChannel {
     in_cycle: Vec<f32>,
     in_len: usize,
     out_cycle: Vec<f32>,
-    out_len: usize,
-    out_pos: usize,
+    /// Transformed cycles end to end: the next one goes in at `laid`, `now - lag` is heard.
+    ring: Vec<f32>,
+    laid: usize,
+    now: usize,
     prev_sign: bool,
     svf_a: ChamberlinSvf,
     svf_b: ChamberlinSvf,
@@ -55,11 +59,12 @@ struct DistorquereChannel {
 impl DistorquereChannel {
     fn new() -> Self {
         Self {
-            in_cycle: vec![0.0; MAX_CYCLE_LEN],
+            in_cycle: Vec::new(),
             in_len: 0,
-            out_cycle: vec![0.0; MAX_CYCLE_LEN],
-            out_len: 1,
-            out_pos: 0,
+            out_cycle: Vec::new(),
+            ring: Vec::new(),
+            laid: 0,
+            now: 0,
             prev_sign: false,
             svf_a: ChamberlinSvf::default(),
             svf_b: ChamberlinSvf::default(),
@@ -68,12 +73,18 @@ impl DistorquereChannel {
         }
     }
 
+    fn set_max_cycle(&mut self, samples: usize) {
+        self.in_cycle.resize(samples, 0.0);
+        self.out_cycle.resize(samples, 0.0);
+        self.ring.resize((2 * samples).next_power_of_two(), 0.0);
+        self.reset();
+    }
+
     fn reset(&mut self) {
-        self.in_cycle.fill(0.0);
         self.in_len = 0;
-        self.out_cycle.fill(0.0);
-        self.out_len = 1;
-        self.out_pos = 0;
+        self.ring.fill(0.0);
+        self.laid = 0;
+        self.now = 0;
         self.prev_sign = false;
         self.svf_a.reset();
         self.svf_b.reset();
@@ -91,7 +102,7 @@ impl DistorquereChannel {
         opaque: bool,
         sr: f32,
     ) {
-        let n = self.in_len.clamp(1, MAX_CYCLE_LEN);
+        let n = self.in_len;
         // Find peak magnitude and peak sign of the captured half/full wave-cycle `[DUMP]`
         let mut max_abs = 0.0_f32;
         let mut peak_signed = 0.0_f32;
@@ -189,8 +200,11 @@ impl DistorquereChannel {
             }
         }
 
-        self.out_len = n;
-        self.out_pos = 0;
+        let mask = self.ring.len() - 1;
+        for (i, &s) in self.out_cycle[..n].iter().enumerate() {
+            self.ring[(self.laid + i) & mask] = s;
+        }
+        self.laid += n;
         self.in_len = 0;
     }
 
@@ -201,21 +215,20 @@ impl DistorquereChannel {
         let zero_cross = sign != self.prev_sign && self.in_len >= 12;
         self.prev_sign = sign;
 
-        if self.in_len < MAX_CYCLE_LEN {
-            self.in_cycle[self.in_len] = x;
-            self.in_len += 1;
-        }
-        if zero_cross || self.in_len >= 512 {
+        self.in_cycle[self.in_len] = x;
+        self.in_len += 1;
+        let longest = self.in_cycle.len();
+        if zero_cross || self.in_len >= longest {
             self.transform_cycle(mode, crest, trough, plateau, opaque, sr);
         }
 
-        let raw = if self.out_pos < self.out_len {
-            let v = self.out_cycle[self.out_pos];
-            self.out_pos += 1;
-            v
+        // Every cycle is heard whole, the longest one late, whatever the length of the next
+        let raw = if self.now >= longest {
+            self.ring[(self.now - longest) & (self.ring.len() - 1)]
         } else {
-            self.out_cycle[self.out_len.saturating_sub(1)] * 0.5
+            0.0
         };
+        self.now += 1;
 
         // 1-pole DC blocker (essential for asymmetric crest/trough and ±0.1 Hésitation bias!)
         let y = raw - self.dc_x + 0.995 * self.dc_y;
@@ -233,15 +246,20 @@ pub struct DistorquereProcessor {
 
 impl DistorquereProcessor {
     pub fn new() -> Self {
-        Self {
-            sr: 48000.0,
+        let mut engine = Self {
+            sr: 0.0,
             ch_l: DistorquereChannel::new(),
             ch_r: DistorquereChannel::new(),
-        }
+        };
+        engine.set_sample_rate(48_000.0);
+        engine
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sr = sr.max(8000.0);
+        let longest = (self.sr * MAX_CYCLE_SECONDS).round() as usize;
+        self.ch_l.set_max_cycle(longest);
+        self.ch_r.set_max_cycle(longest);
     }
 
     pub fn reset(&mut self) {
