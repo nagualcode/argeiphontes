@@ -8,7 +8,10 @@ use std::sync::Arc;
 use truce::prelude::*;
 use truce_core::PluginRuntime;
 
+use crate::dsp::addycyon::{JUST_INTONATION_RATIOS, eval_al5_wave, interp_4way};
 use crate::dsp::ccc::calc_differential;
+use crate::dsp::distorquere::{foldback, sixteensweet_sample};
+use crate::dsp::dsv::ChamberlinSvf;
 use crate::dsp::dyfm::DyFmProcessor;
 use crate::dsp::er::chunk_ring_overlap_sample;
 use crate::dsp::fft::Radix2Fft;
@@ -47,8 +50,8 @@ fn info_and_buses_are_valid() {
     let params = ArgeiphontesParams::default();
     let infos = params.param_infos();
     assert!(
-        infos.len() >= 64,
-        "expected full 11-engine + polyphonic MIDI parameter surface, got {}",
+        infos.len() >= 90,
+        "expected full 16-engine (AL 1-5) + polyphonic MIDI parameter surface, got {}",
         infos.len()
     );
     for p in &infos {
@@ -221,10 +224,15 @@ fn extreme_settings_stay_finite_and_bounded() {
 
     for proc_idx in 0..NUM_PROCESSORS {
         params.processor.set_value(proc_idx as i64);
+        params.target_source.set_value(5); // Tuned Noise target
         params.output_gain.set_value(12.0);
         params.mix.set_value(100.0);
         params.dyfm_index.set_value(20.0);
+        params.dyfm_exp.set_value(true);
+        params.dyfm_tuning.set_value(2); // Just Intonation
+        params.dyfm_wave.set_value(6); // SinePulse AL5
         params.tde_depth.set_value(100.0);
+        params.tdm_era.set_value(1); // AL 3/5 Genetic
         params.tdm_delta_emph.set_value(100.0);
         params.tdm_leak.set_value(0.99);
         params.md_generations.set_value(12);
@@ -232,6 +240,18 @@ fn extreme_settings_stay_finite_and_bounded() {
         params.er_overlap_pct.set_value(90.0);
         params.er_ring_overlap.set_value(true);
         params.tdc_ratio.set_value(12.0);
+        params.dsv_rate.set_value(4); // 5x oversampled
+        params.dsv_q_pct.set_value(5.0); // max resonance
+        params.dsv_ff_mod.set_value(100.0);
+        params.add_stride.set_value(48);
+        params.add_aside_fb.set_value(88.0);
+        params.odr_reduction.set_value(88.0);
+        params.odr_separation.set_value(100.0);
+        params.cae_density.set_value(8);
+        params.cae_whirl_hz.set_value(2.5);
+        params.dst_crest.set_value(0.08);
+        params.dst_trough.set_value(0.08);
+        params.dst_plateau.set_value(100.0);
         engine.reset();
 
         for _ in 0..16 {
@@ -421,6 +441,65 @@ fn dump_dyfm_pitch_and_tde_fibonacci_and_ccc_differential_match() {
 }
 
 #[test]
+fn dump_al5_formulas_match_disassembly() {
+    // 1. Exact AL 5 `_calcjustintonationpitch` (`0x9af52`) 5-limit ratios
+    assert!((JUST_INTONATION_RATIOS[4] - 1.25).abs() < 1e-9); // pure 5:4 major third
+    assert!((JUST_INTONATION_RATIOS[7] - 1.5).abs() < 1e-9); // pure 3:2 fifth
+    let ji_fifth = DyFmProcessor::octave_to_hz_tuned(5.0 + 7.0 / 12.0, 2);
+    assert!(
+        (ji_fifth - 261.625_565 * 1.5).abs() < 1e-2,
+        "AL 5 JI fifth mismatch: {ji_fifth}"
+    );
+    let ji_third = DyFmProcessor::octave_to_hz_tuned(5.0 + 4.0 / 12.0, 2);
+    assert!(
+        (ji_third - 261.625_565 * 1.25).abs() < 1e-2,
+        "AL 5 JI major third mismatch: {ji_third}"
+    );
+
+    // 2. Exact AL 5 `_sinepulsewave` (`0x9b68e`) hybrid ramp + inverted sine lobe
+    assert!((eval_al5_wave(2, 0.0) - (-1.0)).abs() < 1e-5);
+    assert!((eval_al5_wave(2, 0.25) - (-0.5)).abs() < 1e-5);
+    assert!((eval_al5_wave(2, 0.5) - 0.0).abs() < 1e-5);
+    assert!((eval_al5_wave(2, 0.75) - 1.0).abs() < 1e-5);
+
+    // 3. Exact AL 5 `_foldback` (`0x9b325`) wavefolder
+    assert!((foldback(0.3, 0.5) - 0.3).abs() < 1e-6);
+    assert!((foldback(0.9, 0.5) - 0.1).abs() < 1e-5);
+    assert!((foldback(-0.9, 0.5) - (-0.1)).abs() < 1e-5);
+
+    // 4. Exact AL 5 `_sixteensweet` (`0x9ae6b`) bit-depth reduction
+    let q = sixteensweet_sample(0.5, 4);
+    assert!(q.is_finite() && (q - 0.5).abs() < 1e-3);
+    let q_heavy = sixteensweet_sample(0.37, 11);
+    assert!(q_heavy.is_finite() && q_heavy.abs() <= 1.0);
+
+    // 5. Exact AL 5 `_yetNonePerceivesItMove` (`0xcfc57`) 4-way interpolator endpoints & continuity
+    for mode in 0..=3 {
+        let a = interp_4way(mode, 0.1, 0.25, 0.75, 0.9, 0.0);
+        let b = interp_4way(mode, 0.1, 0.25, 0.75, 0.9, 1.0);
+        let m = interp_4way(mode, 0.1, 0.25, 0.75, 0.9, 0.5);
+        assert!((a - 0.25).abs() < 1e-5, "interp mode {mode} start mismatch: {a}");
+        assert!((b - 0.75).abs() < 1e-5, "interp mode {mode} end mismatch: {b}");
+        assert!(m.is_finite() && m > 0.3 && m < 0.7, "interp mode {mode} mid mismatch: {m}");
+    }
+
+    // 6. Exact AL 3/5 Chamberlin SVF (`_svfA`, `0x9a78d`) stability across 1x..5x oversampling
+    for rate in 1..=5 {
+        for mode in 0..=3 {
+            let mut svf = ChamberlinSvf::default();
+            let mut energy = 0.0_f32;
+            for i in 0..512 {
+                let x = 0.5 * (core::f32::consts::TAU * 440.0 * i as f32 / 48000.0).sin();
+                let y = svf.tick_oversampled(x, 1200.0, 0.08, rate, 48000.0, mode);
+                assert!(y.is_finite() && y.abs() <= 4.0);
+                energy += y * y;
+            }
+            assert!(energy > 1e-4, "ChamberlinSvf rate={rate} mode={mode} silent");
+        }
+    }
+}
+
+#[test]
 fn responsive_layout_switches_with_aspect_ratio() {
     assert_eq!(LayoutMode::pick(980.0, 600.0), LayoutMode::Wide);
     assert_eq!(LayoutMode::pick(1400.0, 420.0), LayoutMode::Wide);
@@ -522,16 +601,19 @@ fn dyfm_drone_and_synth_feed_through_all_fx() {
     assert!(!engine.is_sleeping(), "engine must not sleep while DyFM Drone is active");
     params.dyfm_drone.set_value(false);
 
-    // 2. SYNTH -> FX routing: play polyphonic DyFM directly through TDE, MD, VK, CCC, and LQ
-    //    with zero audio input and zero RT heap allocations!
+    // 2. SYNTH -> FX routing: play polyphonic DyFM directly through classic AL 1-2 AND
+    //    AL 3-5 engines (including TDM Genetic + Tuned Noise target) with zero audio input
+    //    and zero RT heap allocations!
     params.synth_feed.set_value(true);
     params.dyfm_attack_ms.set_value(5.0);
     params.dyfm_release_ms.set_value(120.0);
+    params.tdm_era.set_value(1); // AL 3/5 Genetic Lock/Key
+    params.target_source.set_value(5); // Tuned Noise target
     params.mix.set_value(100.0);
 
     let (_, allocs) = truce::rt::audit(|| {
         let _sec = truce::rt::RtSection::enter();
-        for &proc_idx in &[1i64, 3, 4, 7, 10] {
+        for &proc_idx in &[1i64, 2, 3, 4, 7, 10, 11, 12, 13, 14, 15] {
             params.processor.set_value(proc_idx);
             engine.handle_note_on(60, 0.9, &params);
             engine.handle_note_on(67, 0.85, &params);
@@ -676,6 +758,17 @@ fn screenshots() {
     plugin.params().processor.set_value(0); // DyFM in Night mode
     let (rgba_n, wn, hn) = ed.screenshot(Arc::clone(&params_dyn)).expect("night screenshot failed");
     write_rgba_png(Path::new("target/sizes/theme_night_dyfm.png"), &rgba_n, wn, hn);
+
+    // Render AL 5 Odranoel (Paper) and Distorquere (Lamp) to audit new cards
+    plugin.params().theme.set_value(0);
+    plugin.params().processor.set_value(13); // ODR
+    let (rgba_o, wo, ho) = ed.screenshot(Arc::clone(&params_dyn)).expect("odr screenshot failed");
+    write_rgba_png(Path::new("target/sizes/al5_odranoel.png"), &rgba_o, wo, ho);
+
+    plugin.params().theme.set_value(1);
+    plugin.params().processor.set_value(15); // DST
+    let (rgba_d, wd, hd) = ed.screenshot(Arc::clone(&params_dyn)).expect("dst screenshot failed");
+    write_rgba_png(Path::new("target/sizes/al5_distorquere.png"), &rgba_d, wd, hd);
 }
 
 #[test]

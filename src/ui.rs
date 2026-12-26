@@ -383,7 +383,7 @@ fn draw_numeric_strip(
         Stroke::new(1.0_f32, pal.hairline),
     );
     let hex = hexagram(ctx.params().iching_hex.value());
-    let proc_idx = ctx.params().processor.value().clamp(0, 10) as usize;
+    let proc_idx = ctx.params().processor.value().clamp(0, 15) as usize;
     let ff_p = telemetry.read_ff_phase();
     let out_db = 20.0 * telemetry.read_out_peak().max(1e-5).log10();
     let active_voices = telemetry.active_voices.load(Ordering::Relaxed);
@@ -447,7 +447,7 @@ fn draw_header(
                 p,
                 Pos2::new(t_rect.left(), t_rect.bottom() - 5.0),
                 Align2::LEFT_CENTER,
-                "1997–2003 · 11 ENGINES · 8-VOX MIDI",
+                "1997–2011 · 16 ENGINES · 8-VOX MIDI",
                 FontId::monospace(8.5),
                 pal.ink_muted,
                 title_w,
@@ -576,14 +576,14 @@ fn draw_processor_ribbon(
     pal: &Palette,
     mode: LayoutMode,
 ) {
-    let active = ctx.params().processor.value().clamp(0, 10) as usize;
+    let active = ctx.params().processor.value().clamp(0, 15) as usize;
     let w = ui.available_width();
 
     let draw_row = |ui: &mut egui::Ui, range: std::ops::Range<usize>, row_w: f32| {
         let count = range.len() as f32;
-        let gap = 4.0;
+        let gap = if range.len() > 12 { 3.0 } else { 4.0 };
         let cell_w = ((row_w - gap * (count - 1.0)) / count).max(24.0);
-        let cell_h = 26.0;
+        let cell_h = 25.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for idx in range {
@@ -621,7 +621,7 @@ fn draw_processor_ribbon(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     PROCESSOR_CODES[idx],
-                    FontId::monospace(if cell_w < 44.0 { 10.0 } else { 11.0 }),
+                    FontId::monospace(if cell_w < 46.0 { 9.5 } else { 10.5 }),
                     if is_on { pal.accent_text } else { pal.ink },
                     cell_w - 4.0,
                 );
@@ -634,11 +634,15 @@ fn draw_processor_ribbon(
         });
     };
 
-    if mode == LayoutMode::Wide {
+    if mode == LayoutMode::Wide && w >= 820.0 {
         draw_row(ui, 0..NUM_PROCESSORS, w);
+    } else if w >= 440.0 {
+        draw_row(ui, 0..8, w);
+        draw_row(ui, 8..NUM_PROCESSORS, w);
     } else {
         draw_row(ui, 0..6, w);
-        draw_row(ui, 6..NUM_PROCESSORS, w);
+        draw_row(ui, 6..11, w);
+        draw_row(ui, 11..NUM_PROCESSORS, w);
     }
 }
 
@@ -669,7 +673,7 @@ fn draw_engraving_stage(
         x += 4.0;
     }
 
-    let proc_idx = ctx.params().processor.value().clamp(0, 10) as usize;
+    let proc_idx = ctx.params().processor.value().clamp(0, 15) as usize;
 
     let big_pt = (height * 0.78).clamp(48.0, 150.0);
     p.text(
@@ -957,17 +961,17 @@ fn draw_signal_colophon_card(
     selected_preset: usize,
     height: f32,
 ) {
-    let proc_idx = ctx.params().processor.value().clamp(0, 10) as usize;
-    let tgt_idx = ctx.params().target_source.value().clamp(0, 4) as usize;
+    let proc_idx = ctx.params().processor.value().clamp(0, 15) as usize;
+    let tgt_idx = ctx.params().target_source.value().clamp(0, 5) as usize;
     let synth_feed = ctx.params().synth_feed.value();
     let dyfm_drone = ctx.params().dyfm_drone.value();
     let dyfm_mode = ctx.params().dyfm_mode.value();
     let preset = &FACTORY_PRESETS[selected_preset.min(FACTORY_PRESETS.len() - 1)];
 
     let dump_sig = match proc_idx {
-        0 => "8-VOX POLY · 400-PT TRUNCATED Q15 · 13,107,200 · 8.1758 × 2^OCT",
+        0 => "8-VOX POLY · 400-PT Q15 · 13,107,200 · AL 5 EXP FM + JUST INTON",
         1 => "GOLDEN RATIO CASCADE · PHI = 0.6180339887499 · 5 FLAVORS",
-        2 => "DALETH DIFF · POLANSKY USI/ISI/IUI/UUI/LC · POLE 0.8888089",
+        2 => "AL 1/2 POLANSKY (0.8888089) + AL 3/5 GENETIC LOCK/KEY CROSSOVER",
         3 => "AL2 FIBONACCI OVERDUB (2% FADE) · AL1 BAR-NAPKIN >>1",
         4 => "AL 1.004 EXCLUSIVE · SPIN (0..1000] WAVEFOLDER INTERLEAVE",
         5 => "50/50 RANDOM-GRID SLICER · CHUNK RING OVERLAP (>>12 / >>4)",
@@ -975,7 +979,12 @@ fn draw_signal_colophon_card(
         7 => "ZERO-PAD FFT CONVOLUTION · 9 WINDOWS · FNORM 0.005 FLOOR",
         8 => "101-STEP AMPLITUDE SPLICER · WITHIN / ABOVE / BELOW / OUT",
         9 => "AMPLITUDE METER dB GATE · GAIN_TDC |X|^(1/R) - 1.0 FOLD",
-        _ => "21-OPERATOR GRANULAR SEA-DANCE · ADAPTIVE FADES · MIDI OP",
+        10 => "21-OPERATOR GRANULAR SEA-DANCE · ADAPTIVE FADES · MIDI OP",
+        11 => "AL 3/5 CHAMBERLIN SVF · 1X–5X OVERSAMPLED · FF CENTER & Q",
+        12 => "AL 5 JUST-INTONATION 6-PARTIAL CLOUD · 4-WAY INTERP · MULE DELAY",
+        13 => "AL 5 L'OEIL SANS YEUX · 7-TAP PRIME SVF-IN-LOOP DIFF MATRIX",
+        14 => "AL 5 CAELIQUE · 8-VOX ORBITING SVF CHORUS · CHANNEL DISJUNCTION",
+        _ => "AL 5 DISTORQUERE · 6 WAVE-CYCLE MODES · FOLDBACK · 16-SWEET · SVF",
     };
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height.max(54.0)), Sense::hover());
@@ -1046,7 +1055,7 @@ fn draw_signal_colophon_card(
             &p,
             Pos2::new(rect.left() + 8.0, rect.bottom() - 10.0),
             Align2::LEFT_CENTER,
-            "AFTER AKIRA RABELAIS · WHITE-BOX PPC ARCHAEOLOGY · ZERO-ALLOC RT",
+            "AFTER AKIRA RABELAIS · WHITE-BOX AL 1–5 ARCHAEOLOGY · ZERO-ALLOC RT",
             FontId::monospace(9.0),
             pal.ink_muted,
             rect.width() - 16.0,
@@ -1083,20 +1092,22 @@ fn draw_engine_controls_card(
     width: f32,
     compact: bool,
 ) {
-    let proc_idx = ctx.params().processor.value().clamp(0, 10) as usize;
+    let proc_idx = ctx.params().processor.value().clamp(0, 15) as usize;
     card_frame(ui, pal, width, &format!("{} PARAMETERS", PROCESSOR_CODES[proc_idx]), |ui, inner_w| {
         let cols = if compact && inner_w < 340.0 { 2 } else { 3 };
         let cell_w = ((inner_w - 6.0 * (cols as f32 - 1.0)) / cols as f32).max(82.0);
         let r3 = Row3 { cols, cell_w, inner_w };
         match proc_idx {
             0 => {
-                r3.show(ui, |ui, cw, slot| match slot {
-                    0 => engraved_stepper(ui, ctx, pal, P::DyfmMode, "MODE", &DYFM_MODE_NAMES, cw),
-                    1 => engraved_stepper(ui, ctx, pal, P::DyfmWave, "TABLE 400", &DYFM_WAVE_NAMES, cw),
-                    2 => engraved_toggle(ui, ctx, pal, P::DyfmQuarterTone, "24-EDO 1/4T", cw),
-                    _ => {}
-                });
                 if inner_w >= 380.0 {
+                    let cw4 = ((inner_w - 18.0) / 4.0).max(74.0);
+                    grid_row(ui, 4, cw4, |ui, cw, slot| match slot {
+                        0 => engraved_stepper(ui, ctx, pal, P::DyfmMode, "MODE", &DYFM_MODE_NAMES, cw),
+                        1 => engraved_stepper(ui, ctx, pal, P::DyfmWave, "TABLE 400", &DYFM_WAVE_NAMES, cw),
+                        2 => engraved_stepper(ui, ctx, pal, P::DyfmTuning, "TUNING", &DYFM_TUNING_NAMES, cw),
+                        3 => engraved_toggle(ui, ctx, pal, P::DyfmExp, "AL5 EXP FM", cw),
+                        _ => {}
+                    });
                     let cw5 = ((inner_w - 24.0) / 5.0).max(66.0);
                     grid_row(ui, 5, cw5, |ui, cw, slot| match slot {
                         0 => engraved_knob(ui, ctx, pal, P::DyfmCarrierOct, "CARRIER OCT", cw),
@@ -1107,13 +1118,24 @@ fn draw_engine_controls_card(
                         _ => {}
                     });
                 } else {
+                    let cw2 = ((inner_w - 6.0) * 0.5).max(80.0);
+                    grid_row(ui, 2, cw2, |ui, cw, slot| match slot {
+                        0 => engraved_stepper(ui, ctx, pal, P::DyfmMode, "MODE", &DYFM_MODE_NAMES, cw),
+                        1 => engraved_stepper(ui, ctx, pal, P::DyfmWave, "TABLE 400", &DYFM_WAVE_NAMES, cw),
+                        _ => {}
+                    });
+                    grid_row(ui, 2, cw2, |ui, cw, slot| match slot {
+                        0 => engraved_stepper(ui, ctx, pal, P::DyfmTuning, "TUNING", &DYFM_TUNING_NAMES, cw),
+                        1 => engraved_toggle(ui, ctx, pal, P::DyfmExp, "AL5 EXP FM", cw),
+                        _ => {}
+                    });
                     r3.show(ui, |ui, cw, slot| match slot {
                         0 => engraved_knob(ui, ctx, pal, P::DyfmCarrierOct, "CARRIER OCT", cw),
                         1 => engraved_knob(ui, ctx, pal, P::DyfmModRatio, "MOD RATIO", cw),
                         2 => engraved_knob(ui, ctx, pal, P::DyfmIndex, "FM INDEX", cw),
                         _ => {}
                     });
-                    grid_row(ui, 2, (inner_w - 6.0) * 0.5, |ui, cw, slot| match slot {
+                    grid_row(ui, 2, cw2, |ui, cw, slot| match slot {
                         0 => engraved_knob(ui, ctx, pal, P::DyfmAttackMs, "ATTACK", cw),
                         1 => engraved_knob(ui, ctx, pal, P::DyfmReleaseMs, "RELEASE", cw),
                         _ => {}
@@ -1135,14 +1157,15 @@ fn draw_engine_controls_card(
             }
             2 => {
                 r3.show(ui, |ui, cw, slot| match slot {
-                    0 => engraved_stepper(ui, ctx, pal, P::TdmType, "MUTATION", &TDM_TYPE_NAMES, cw),
-                    1 => engraved_knob(ui, ctx, pal, P::TdmOmega, "OMEGA", cw),
-                    2 => engraved_knob(ui, ctx, pal, P::TdmDeltaEmph, "DELTA EMPH", cw),
+                    0 => engraved_stepper(ui, ctx, pal, P::TdmEra, "ERA", &TDM_ERA_NAMES, cw),
+                    1 => engraved_stepper(ui, ctx, pal, P::TdmType, "MUTATION", &TDM_TYPE_NAMES, cw),
+                    2 => engraved_knob(ui, ctx, pal, P::TdmOmega, "OMEGA / AMB", cw),
                     _ => {}
                 });
-                grid_row(ui, 2, (inner_w - 6.0) * 0.5, |ui, cw, slot| match slot {
-                    0 => engraved_knob(ui, ctx, pal, P::TdmLeak, "LEAK POLE", cw),
-                    1 => engraved_knob(ui, ctx, pal, P::TdmFfMod, "FF -> OMEGA", cw),
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_knob(ui, ctx, pal, P::TdmDeltaEmph, "DELTA / LOCI", cw),
+                    1 => engraved_knob(ui, ctx, pal, P::TdmLeak, "LEAK POLE", cw),
+                    2 => engraved_knob(ui, ctx, pal, P::TdmFfMod, "FF -> OMEGA", cw),
                     _ => {}
                 });
             }
@@ -1235,7 +1258,7 @@ fn draw_engine_controls_card(
                     _ => {}
                 });
             }
-            _ => {
+            10 => {
                 r3.show(ui, |ui, cw, slot| match slot {
                     0 => engraved_stepper(ui, ctx, pal, P::LqOpMode, "OPERATOR", &LQ_OP_NAMES, cw),
                     1 => engraved_knob(ui, ctx, pal, P::LqGrainMs, "GRAIN LEN", cw),
@@ -1245,6 +1268,79 @@ fn draw_engine_controls_card(
                 grid_row(ui, 2, (inner_w - 6.0) * 0.5, |ui, cw, slot| match slot {
                     0 => engraved_knob(ui, ctx, pal, P::LqPremix, "PRE-MIX", cw),
                     1 => engraved_knob(ui, ctx, pal, P::LqStutterProb, "GLITCH STUT", cw),
+                    _ => {}
+                });
+            }
+            11 => {
+                // DSV — Symple Dynamic State Veryabyll (AL 3 & 5)
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_stepper(ui, ctx, pal, P::DsvMode, "SVF TYPE", &SVF_MODE_NAMES, cw),
+                    1 => engraved_stepper(ui, ctx, pal, P::DsvRate, "OVERSAMP", &DSV_RATE_NAMES, cw),
+                    2 => engraved_knob(ui, ctx, pal, P::DsvCenterHz, "CENTER HZ", cw),
+                    _ => {}
+                });
+                grid_row(ui, 2, (inner_w - 6.0) * 0.5, |ui, cw, slot| match slot {
+                    0 => engraved_knob(ui, ctx, pal, P::DsvQPct, "Q DAMPING", cw),
+                    1 => engraved_knob(ui, ctx, pal, P::DsvFfMod, "FF SWEEP", cw),
+                    _ => {}
+                });
+            }
+            12 => {
+                // ADD — Addycyon (AL 5)
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_stepper(ui, ctx, pal, P::AddWave, "WAVE", &ADD_WAVE_NAMES, cw),
+                    1 => engraved_stepper(ui, ctx, pal, P::AddInterp, "INTERP", &ADD_INTERP_NAMES, cw),
+                    2 => engraved_stepper(ui, ctx, pal, P::AddDeriv, "DERIV JI", &ADD_DERIV_NAMES, cw),
+                    _ => {}
+                });
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_knob(ui, ctx, pal, P::AddFreqHz, "BASE FREQ", cw),
+                    1 => engraved_knob(ui, ctx, pal, P::AddStride, "HOLD STRIDE", cw),
+                    2 => engraved_knob(ui, ctx, pal, P::AddAsideFb, "MULE FDBK", cw),
+                    _ => {}
+                });
+            }
+            13 => {
+                // ODR — Odranoel / L'oeil sans yeux (AL 5)
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_stepper(ui, ctx, pal, P::OdrTopo, "MATRIX", &ODR_TOPO_NAMES, cw),
+                    1 => engraved_stepper(ui, ctx, pal, P::OdrFtype, "LOOP SVF", &SVF_MODE_NAMES, cw),
+                    2 => engraved_knob(ui, ctx, pal, P::OdrLengthMs, "PRIME LEN", cw),
+                    _ => {}
+                });
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_knob(ui, ctx, pal, P::OdrReduction, "REDUCTION", cw),
+                    1 => engraved_knob(ui, ctx, pal, P::OdrFcHz, "SVF CUTOFF", cw),
+                    2 => engraved_knob(ui, ctx, pal, P::OdrSeparation, "SEPARATION", cw),
+                    _ => {}
+                });
+            }
+            14 => {
+                // CAE — Caelique Meatus (AL 5)
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_stepper(ui, ctx, pal, P::CaeBand, "ORBIT BAND", &CAE_BAND_NAMES, cw),
+                    1 => engraved_toggle(ui, ctx, pal, P::CaeStereoDisjoin, "DISJUNCTION", cw),
+                    2 => engraved_knob(ui, ctx, pal, P::CaeDensity, "VOICES", cw),
+                    _ => {}
+                });
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_knob(ui, ctx, pal, P::CaeWhirlHz, "WHIRL HZ", cw),
+                    1 => engraved_knob(ui, ctx, pal, P::CaeKhzMax, "MAX KHZ", cw),
+                    2 => engraved_knob(ui, ctx, pal, P::CaeFundGain, "FUNDAMENTAL", cw),
+                    _ => {}
+                });
+            }
+            _ => {
+                // DST — Distorquere (AL 5)
+                r3.show(ui, |ui, cw, slot| match slot {
+                    0 => engraved_stepper(ui, ctx, pal, P::DstMode, "DISTORQUERE", &DST_MODE_NAMES, cw),
+                    1 => engraved_toggle(ui, ctx, pal, P::DstOpaque, "OPAQUE PEAK", cw),
+                    2 => engraved_knob(ui, ctx, pal, P::DstPlateau, "PLATEAU / Q", cw),
+                    _ => {}
+                });
+                grid_row(ui, 2, (inner_w - 6.0) * 0.5, |ui, cw, slot| match slot {
+                    0 => engraved_knob(ui, ctx, pal, P::DstCrest, "CREST FOLD", cw),
+                    1 => engraved_knob(ui, ctx, pal, P::DstTrough, "TROUGH FOLD", cw),
                     _ => {}
                 });
             }
@@ -1477,7 +1573,7 @@ fn draw_preset_overlay(
                     };
                     p.rect_filled(r, CornerRadius::same(2), bg);
                     p.rect_stroke(r, CornerRadius::same(2), Stroke::new(0.8_f32, pal.hairline), StrokeKind::Inside);
-                    let badge = PROCESSOR_CODES[preset.processor.clamp(0, 10) as usize];
+                    let badge = PROCESSOR_CODES[preset.processor.clamp(0, 15) as usize];
                     draw_fit_text(
                         p,
                         Pos2::new(r.left() + 8.0, r.top() + 10.0),
@@ -1630,6 +1726,31 @@ fn format_knob_value(ctx: &PluginContext<ArgeiphontesParams>, id: P) -> String {
         P::LqPremix => format!("{:.0}%", ps.lq_premix.value()),
         P::LqStutterProb => format!("{:.0}%", ps.lq_stutter_prob.value()),
         P::LqDensity => format!("{:.0}%", ps.lq_density.value()),
+        P::DsvCenterHz => {
+            let hz = ps.dsv_center_hz.value();
+            if hz >= 1000.0 { format!("{:.2} kHz", hz * 0.001) } else { format!("{:.0} Hz", hz) }
+        }
+        P::DsvQPct => format!("{:.0}%", ps.dsv_q_pct.value()),
+        P::DsvFfMod => format!("{:.0}%", ps.dsv_ff_mod.value()),
+        P::AddFreqHz => {
+            let hz = ps.add_freq_hz.value();
+            if hz >= 1000.0 { format!("{:.2} kHz", hz * 0.001) } else { format!("{:.0} Hz", hz) }
+        }
+        P::AddStride => format!("{} smp", ps.add_stride.value()),
+        P::AddAsideFb => format!("{:.0}%", ps.add_aside_fb.value()),
+        P::OdrReduction => format!("{:.0}%", ps.odr_reduction.value()),
+        P::OdrFcHz => {
+            let hz = ps.odr_fc_hz.value();
+            if hz >= 1000.0 { format!("{:.2} kHz", hz * 0.001) } else { format!("{:.0} Hz", hz) }
+        }
+        P::OdrSeparation => format!("{:.0}%", ps.odr_separation.value()),
+        P::CaeDensity => format!("{} vox", ps.cae_density.value()),
+        P::CaeWhirlHz => format!("{:.2} Hz", ps.cae_whirl_hz.value()),
+        P::CaeKhzMax => format!("{:.1} kHz", ps.cae_khz_max.value()),
+        P::CaeFundGain => format!("{:.0}%", ps.cae_fund_gain.value()),
+        P::DstCrest => format!("{:.2}", ps.dst_crest.value()),
+        P::DstTrough => format!("{:.2}", ps.dst_trough.value()),
+        P::DstPlateau => format!("{:.0}%", ps.dst_plateau.value()),
         _ => ctx.format_param(id),
     }
 }

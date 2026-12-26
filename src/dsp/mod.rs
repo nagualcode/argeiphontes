@@ -5,8 +5,12 @@
 //! lock-free Floating Function (`ff`), I Ching deterministic RNG seeding,
 //! sleep-on-silence, NaN/Inf sanitization, and instant Panic silencing.
 
+pub mod addycyon;
+pub mod caelique;
 pub mod ccc;
+pub mod distorquere;
 pub mod dr;
+pub mod dsv;
 pub mod dyfm;
 pub mod er;
 pub mod fft;
@@ -14,6 +18,7 @@ pub mod floating_fn;
 pub mod iching;
 pub mod lq;
 pub mod md;
+pub mod odranoel;
 pub mod rng;
 pub mod rpy;
 pub mod tdc;
@@ -25,14 +30,19 @@ pub mod windows;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use truce::prelude::*;
 
+use crate::dsp::addycyon::AddycyonProcessor;
+use crate::dsp::caelique::CaeliqueProcessor;
 use crate::dsp::ccc::CccProcessor;
+use crate::dsp::distorquere::DistorquereProcessor;
 use crate::dsp::dr::DrProcessor;
+use crate::dsp::dsv::{ChamberlinSvf, DsvProcessor};
 use crate::dsp::dyfm::DyFmProcessor;
 use crate::dsp::er::ErProcessor;
 use crate::dsp::floating_fn::{FfMode, FloatingFunctionBank};
 use crate::dsp::iching::hexagram_seed;
 use crate::dsp::lq::LqProcessor;
 use crate::dsp::md::MdProcessor;
+use crate::dsp::odranoel::OdranoelProcessor;
 use crate::dsp::rng::KatunRng;
 use crate::dsp::rpy::RpyProcessor;
 use crate::dsp::tdc::TdcProcessor;
@@ -144,9 +154,12 @@ pub struct ArgeiphontesEngine {
     silence_samples: usize,
     sleeping: bool,
     total_samples: u32,
-    // All 11 classic DSP engines
+    // All 16 classic DSP engines (AL 1–5)
     dyfm: DyFmProcessor,
     target_dyfm: DyFmProcessor,
+    noise_svf_l: ChamberlinSvf,
+    noise_svf_r: ChamberlinSvf,
+    noise_env: f32,
     tde: TdeProcessor,
     tdm: TdmProcessor,
     md: MdProcessor,
@@ -157,6 +170,11 @@ pub struct ArgeiphontesEngine {
     rpy: RpyProcessor,
     tdc: TdcProcessor,
     lq: LqProcessor,
+    dsv: DsvProcessor,
+    addycyon: AddycyonProcessor,
+    odranoel: OdranoelProcessor,
+    caelique: CaeliqueProcessor,
+    distorquere: DistorquereProcessor,
     // Internal fallback Floating Function when called without UI telemetry (e.g. unit tests)
     local_ff: FloatingFunctionBank,
 }
@@ -185,6 +203,9 @@ impl ArgeiphontesEngine {
             total_samples: 0,
             dyfm: DyFmProcessor::new(),
             target_dyfm: DyFmProcessor::new(),
+            noise_svf_l: ChamberlinSvf::default(),
+            noise_svf_r: ChamberlinSvf::default(),
+            noise_env: 0.0,
             tde: TdeProcessor::new(),
             tdm: TdmProcessor::new(),
             md: MdProcessor::new(),
@@ -195,6 +216,11 @@ impl ArgeiphontesEngine {
             rpy: RpyProcessor::new(),
             tdc: TdcProcessor::new(),
             lq: LqProcessor::new(),
+            dsv: DsvProcessor::new(),
+            addycyon: AddycyonProcessor::new(),
+            odranoel: OdranoelProcessor::new(),
+            caelique: CaeliqueProcessor::new(),
+            distorquere: DistorquereProcessor::new(),
             local_ff: FloatingFunctionBank::new(),
         }
     }
@@ -211,6 +237,11 @@ impl ArgeiphontesEngine {
         self.rpy.set_sample_rate(self.sr);
         self.tdc.set_sample_rate(self.sr);
         self.lq.set_sample_rate(self.sr);
+        self.dsv.set_sample_rate(self.sr);
+        self.addycyon.set_sample_rate(self.sr);
+        self.odranoel.set_sample_rate(self.sr);
+        self.caelique.set_sample_rate(self.sr);
+        self.distorquere.set_sample_rate(self.sr);
     }
 
     pub fn reset(&mut self) {
@@ -226,6 +257,9 @@ impl ArgeiphontesEngine {
         self.midi_panic_latch = false;
         self.dyfm.reset();
         self.target_dyfm.reset();
+        self.noise_svf_l.reset();
+        self.noise_svf_r.reset();
+        self.noise_env = 0.0;
         self.tde.reset();
         self.tdm.reset();
         self.md.reset();
@@ -236,6 +270,11 @@ impl ArgeiphontesEngine {
         self.rpy.reset();
         self.tdc.reset();
         self.lq.reset();
+        self.dsv.reset();
+        self.addycyon.reset();
+        self.odranoel.reset();
+        self.caelique.reset();
+        self.distorquere.reset();
     }
 
     #[inline]
@@ -254,7 +293,7 @@ impl ArgeiphontesEngine {
             // Classic AL 2.0.4 `handleLQplayingkey`: MIDI keys trigger the 21 LQ operators
             self.lq.trigger_midi_key(note);
         } else {
-            // 8-voice polyphonic DyFM synthesizer (plays solo on DyFM or through engines 1..=10!)
+            // 8-voice polyphonic DyFM synthesizer (plays solo on DyFM or through engines 1..=15!)
             self.dyfm.note_on(note, velocity);
         }
     }
@@ -332,16 +371,21 @@ impl ArgeiphontesEngine {
             self.rng.reseed(hexagram_seed(hex));
         }
 
-        let proc_idx = params.processor.value().clamp(0, 10);
+        let proc_idx = params.processor.value().clamp(0, 15);
         if proc_idx != self.last_processor {
             self.last_processor = proc_idx;
-            // Gently clear per-engine grain rings on processor change to prevent stale bleed
+            // Gently clear per-engine grain/delay rings on processor change to prevent stale bleed
             self.tde.reset();
             self.er.reset();
             self.dr.reset();
             self.ccc.reset();
             self.tdc.reset();
             self.lq.reset();
+            self.dsv.reset();
+            self.addycyon.reset();
+            self.odranoel.reset();
+            self.caelique.reset();
+            self.distorquere.reset();
         }
 
         let synth_feed = params.synth_feed.value();
@@ -380,8 +424,8 @@ impl ArgeiphontesEngine {
         let ff_bank = telemetry.map(|t| &t.ff).unwrap_or(&self.local_ff);
 
         // Sync FF wavetable into DyFM if selected
-        let dyfm_wave = params.dyfm_wave.value().clamp(0, 5) as usize;
-        let target_src = params.target_source.value().clamp(0, 4) as usize;
+        let dyfm_wave = params.dyfm_wave.value().clamp(0, 6) as usize;
+        let target_src = params.target_source.value().clamp(0, 5) as usize;
         if dyfm_wave == 5 && (proc_idx == 0 || feed_synth_into_fx || target_src == 4) {
             self.dyfm.sync_ff_table(ff_bank);
             self.target_dyfm.sync_ff_table(ff_bank);
@@ -399,7 +443,8 @@ impl ArgeiphontesEngine {
         let dyfm_oct = params.dyfm_carrier_oct.value();
         let dyfm_ratio = params.dyfm_mod_ratio.value();
         let dyfm_idx = params.dyfm_index.value();
-        let dyfm_qt = params.dyfm_quarter_tone.value();
+        let dyfm_tuning = params.dyfm_tuning.value().clamp(0, 2) as usize;
+        let dyfm_exp = params.dyfm_exp.value();
         let dyfm_atk = params.dyfm_attack_ms.value();
         let dyfm_rel = params.dyfm_release_ms.value();
 
@@ -409,6 +454,7 @@ impl ArgeiphontesEngine {
         let tde_depth = params.tde_depth.value() * 0.01;
         let tde_floor_db = params.tde_floor_db.value();
 
+        let tdm_era = params.tdm_era.value().clamp(0, 1) as usize;
         let tdm_type = params.tdm_type.value().clamp(0, 4) as usize;
         let tdm_omega = params.tdm_omega.value();
         let tdm_delta = params.tdm_delta_emph.value();
@@ -461,6 +507,40 @@ impl ArgeiphontesEngine {
         let lq_stutter = params.lq_stutter_prob.value();
         let lq_density = params.lq_density.value();
 
+        // AL 3–5 engines
+        let dsv_mode = params.dsv_mode.value().clamp(0, 3);
+        let dsv_rate = (params.dsv_rate.value().clamp(0, 4) + 1) as usize;
+        let dsv_center = params.dsv_center_hz.value();
+        let dsv_q = params.dsv_q_pct.value();
+        let dsv_ff = params.dsv_ff_mod.value();
+
+        let add_wave = params.add_wave.value().clamp(0, 2);
+        let add_interp = params.add_interp.value().clamp(0, 3);
+        let add_deriv = params.add_deriv.value().clamp(0, 11);
+        let add_freq = params.add_freq_hz.value();
+        let add_stride = params.add_stride.value().clamp(1, 48) as usize;
+        let add_fb = params.add_aside_fb.value();
+
+        let odr_topo = params.odr_topo.value().clamp(0, 3);
+        let odr_ftype = params.odr_ftype.value().clamp(0, 3);
+        let odr_len = params.odr_length_ms.value();
+        let odr_red = params.odr_reduction.value();
+        let odr_fc = params.odr_fc_hz.value();
+        let odr_sep = params.odr_separation.value();
+
+        let cae_band = params.cae_band.value().clamp(0, 3);
+        let cae_dens = params.cae_density.value().clamp(2, 8) as usize;
+        let cae_whirl = params.cae_whirl_hz.value();
+        let cae_khz = params.cae_khz_max.value();
+        let cae_fund = params.cae_fund_gain.value();
+        let cae_disjoin = params.cae_stereo_disjoin.value();
+
+        let dst_mode = params.dst_mode.value().clamp(0, 5);
+        let dst_crest = params.dst_crest.value();
+        let dst_trough = params.dst_trough.value();
+        let dst_plat = params.dst_plateau.value() * 0.01;
+        let dst_opaque = params.dst_opaque.value();
+
         let delay_samps =
             ((target_delay_ms * 0.001 * self.sr) as usize).clamp(32, self.hist_len - 32);
         let ff_inc = ff_rate / self.sr;
@@ -474,7 +554,7 @@ impl ArgeiphontesEngine {
             self.ff_phase = (self.ff_phase + ff_inc).fract();
             let ff_val = ff_bank.sample(self.ff_phase);
 
-            // External track audio + optional 8-voice polyphonic DyFM synth feed into engines 1..=10!
+            // External track audio + optional 8-voice polyphonic DyFM synth feed into engines 1..=15!
             let (mut dry_l, mut dry_r) = (sanitize(in_l[i]), sanitize(in_r[i]));
             if feed_synth_into_fx {
                 let (sl, sr_s) = self.dyfm.render_poly_synth(
@@ -482,7 +562,8 @@ impl ArgeiphontesEngine {
                     dyfm_ratio,
                     dyfm_idx,
                     dyfm_wave,
-                    dyfm_qt,
+                    dyfm_tuning,
+                    dyfm_exp,
                     dyfm_drone,
                     dyfm_atk,
                     dyfm_rel,
@@ -507,7 +588,6 @@ impl ArgeiphontesEngine {
                 let filled = self.hist_filled.max(1);
                 match target_src {
                     0 => {
-                        // Delayed Self (reads moving live audio immediately while filling, then exact delay_samps)
                         let eff_d = if filled > delay_samps {
                             delay_samps
                         } else {
@@ -517,7 +597,6 @@ impl ArgeiphontesEngine {
                         (self.hist_l[idx], self.hist_r[idx])
                     }
                     1 => {
-                        // Reversed Memory strictly within recorded span
                         let span = filled.min(hist_len);
                         let back = (self.rev_read % span) + 1;
                         self.rev_read = self.rev_read.wrapping_add(1) % span;
@@ -525,7 +604,6 @@ impl ArgeiphontesEngine {
                         (self.hist_l[idx], self.hist_r[idx])
                     }
                     2 => {
-                        // Frozen Capture Loop
                         let loop_len = delay_samps.clamp(64, hist_len / 2).min(filled).max(1);
                         let base = (self.hist_write + hist_len - loop_len) % hist_len;
                         let idx = (base + (self.frozen_read % loop_len)) % hist_len;
@@ -533,22 +611,39 @@ impl ArgeiphontesEngine {
                         (self.hist_l[idx], self.hist_r[idx])
                     }
                     3 => {
-                        // Cross L/R (delayed slightly for phase decorrelation)
                         let want = (delay_samps / 4).max(1);
                         let eff_d = if filled > want { want } else { (filled / 2).max(1) };
                         let idx = (self.hist_write + hist_len - eff_d) % hist_len;
                         (self.hist_r[idx], self.hist_l[idx])
                     }
-                    _ => {
+                    4 => {
                         // Internal DyFM synthesizer as target!
                         self.target_dyfm.process_internal_target(
                             dyfm_oct,
                             dyfm_ratio,
                             dyfm_idx,
                             dyfm_wave,
-                            dyfm_qt,
+                            dyfm_tuning,
+                            dyfm_exp,
                             ff_val,
                         )
+                    }
+                    _ => {
+                        // Target 5: AL 5 `AudioNoise` / Tuned Noise (envelope-gated so silence stays dead quiet!)
+                        let dry_lv = dry_l.abs().max(dry_r.abs());
+                        let nc = if dry_lv > self.noise_env { 0.02 } else { 0.001 };
+                        self.noise_env += (dry_lv - self.noise_env) * nc;
+                        if self.noise_env > 1e-6 {
+                            let wl = self.rng.next_f32() * 2.0 - 1.0;
+                            let wr = self.rng.next_f32() * 2.0 - 1.0;
+                            let fc = (180.0 + ff_val * 5800.0).clamp(120.0, self.sr * 0.42);
+                            let nl = self.noise_svf_l.tick_oversampled(wl, fc, 0.25, 2, self.sr, 2);
+                            let nr = self.noise_svf_r.tick_oversampled(wr, fc * 1.03, 0.25, 2, self.sr, 2);
+                            let g = (self.noise_env * 2.2).min(0.85);
+                            (nl * g, nr * g)
+                        } else {
+                            (0.0, 0.0)
+                        }
                     }
                 }
             } else {
@@ -564,7 +659,8 @@ impl ArgeiphontesEngine {
                     dyfm_ratio,
                     dyfm_idx,
                     dyfm_wave,
-                    dyfm_qt,
+                    dyfm_tuning,
+                    dyfm_exp,
                     dyfm_drone,
                     dyfm_atk,
                     dyfm_rel,
@@ -585,6 +681,7 @@ impl ArgeiphontesEngine {
                     dry_r,
                     tgt_l,
                     tgt_r,
+                    tdm_era,
                     tdm_type,
                     tdm_omega,
                     tdm_delta,
@@ -682,7 +779,7 @@ impl ArgeiphontesEngine {
                     tdc_inv,
                     ff_val,
                 ),
-                _ => self.lq.process_sample(
+                10 => self.lq.process_sample(
                     &self.hist_l[..hist_len],
                     &self.hist_r[..hist_len],
                     self.hist_write,
@@ -694,6 +791,60 @@ impl ArgeiphontesEngine {
                     ff_mode,
                     ff_val,
                     &mut self.rng,
+                ),
+                11 => self.dsv.process_sample(
+                    dry_l,
+                    dry_r,
+                    dsv_mode,
+                    dsv_center,
+                    dsv_q,
+                    dsv_rate,
+                    dsv_ff,
+                    ff_val,
+                ),
+                12 => self.addycyon.process_sample(
+                    dry_l,
+                    dry_r,
+                    add_wave,
+                    add_interp,
+                    add_freq,
+                    add_deriv,
+                    add_stride,
+                    add_fb,
+                    ff_val,
+                ),
+                13 => self.odranoel.process_sample(
+                    dry_l,
+                    dry_r,
+                    odr_topo,
+                    odr_ftype,
+                    odr_len,
+                    odr_red,
+                    odr_fc,
+                    odr_sep,
+                    ff_val,
+                ),
+                14 => self.caelique.process_sample(
+                    dry_l,
+                    dry_r,
+                    cae_band,
+                    cae_dens,
+                    cae_whirl,
+                    cae_khz,
+                    cae_fund,
+                    cae_disjoin,
+                    ff_val,
+                    &mut self.rng,
+                ),
+                _ => self.distorquere.process_sample(
+                    dry_l,
+                    dry_r,
+                    dst_mode,
+                    dst_crest,
+                    dst_trough,
+                    dst_plat,
+                    dst_opaque,
+                    ff_val,
                 ),
             };
 

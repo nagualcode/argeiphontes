@@ -1,11 +1,11 @@
 # Argeïphontes Lyre — White-Box Audio Archaeology & Engineering Record
 
-> **Historical Source:** Akira Rabelais, *Argeïphontes Lyre* v1.004 (1997, Mac OS Classic PPC) and v2.0.4 (2000–2003, Mac OS Classic PPC), compiled with Metrowerks CodeWarrior PowerPC (`Joy!peff` / `pwpc`).
-> **Modern Recreation:** Unified real-time Rust (`truce 6.3` + `egui 0.34`) plugin by Jardim Sonoro (`com.jardimsonoro.argeiphontes`).
+> **Historical Source:** Akira Rabelais, *Argeïphontes Lyre* v1.004 (1997, Classic Mac PPC), v2.0.4 (2000–2003, Classic Mac PPC, CodeWarrior `Joy!peff`), v3.b3 Summer (2004, Mac OS X PPC Mach-O), and v5.07 夏 (*five*, 2008–2011, Mac OS X Universal `ppc_7400` + `i386` unstripped Objective-C++ Mach-O). Note: AL 4 was never publicly released (`(unreleased)` on `akirarabelais.com/al-legacy-versions/`).
+> **Modern Recreation:** Unified 16-engine real-time Rust (`truce 6.3` + `egui 0.34`) plugin by Jardim Sonoro (`com.jardimsonoro.argeiphontes`).
 
 Every constant, table, and equation below is tagged by provenance:
-- **`[DUMP]`** — Read directly from disassembled PowerPC instructions, TOC/code-pool constants, or Mac OS resource forks (`MENU`, `PICT`, `STR#`) of `Argeïphontes Lyre v1.004` and `Argeïphontes Lyre 2.0.4`.
-- **`[MAN]`** — Taken from the bundled MacRoman manual *Argeïphontes Lyre, Info v1.004* (Akira Rabelais, 1997).
+- **`[DUMP]`** — Read directly from disassembled PowerPC/i386 instructions, TOC/code-pool constants, symbol tables, or Mac OS resource forks (`MENU`, `PICT`, `STR#`) of `Argeïphontes Lyre` 1.004, 2.0.4, 3.b3, and 5.07 (`five`).
+- **`[MAN]`** — Taken from the bundled MacRoman manual *Argeïphontes Lyre, Info v1.004* (Akira Rabelais, 1997) and AL 5 UI/help strings.
 - **`[INFER]`** — Inferred from call-graph structure, register conventions, or adjacent functions.
 - **`[DESIGN]`** — Modern real-time streaming adaptation for zero-allocation DAW audio callbacks.
 
@@ -13,14 +13,16 @@ Every constant, table, and equation below is tagged by provenance:
 
 ## 1. Binary Inventory `[DUMP]`
 
-All four classic executables inside the archive are **PowerPC PEF (`Joy!peff` / `pwpc`) C/C++** binaries compiled with Metrowerks CodeWarrior, retaining full PowerPC traceback symbols:
+All six analyzed executables come directly from Akira Rabelais's classic archives (AL 1–2 inside this repository; AL 3.b3 & AL 5.07 analyzed out-of-tree from `akirarabelais.com/al-legacy-versions/`):
 
-| Binary | Fork | Code / Data Size | Recovered Functions | Role |
+| Binary | Format | Code / Data Size | Recovered Symbols | Role |
 |---|---|---|---|---|
-| `Argeïphontes Lyre v1.004` | Data + `.rsrc` | 0.25 MB / 0.14 MB | 355 | First public release: DyFM, ER, MD, TDM, VK, I Ching (`EasterPram`) |
-| `Argeïphontes Lyre 2.0.4` | Data + `.rsrc` | 12.42 MB / 17.65 MB | 1,920 | Major expanded edition: ER, DR, CCC, TDE, RPY, TDM, MD, DyFM, LQ, TDC, `ff` |
-| `Argeïphontes Recalcitrance` | Data + `.rsrc` | PEF utility | 178 | Batch file renamer (literary/Finnegans Wake/Lojban vocabularies) |
-| `Argeïphontes Type` | Data + `.rsrc` | PEF utility | 152 | Classic Mac font inspector (`Sangara`, `Amrachushita`, `Vyomapada`) |
+| `Argeïphontes Lyre v1.004` | Classic PPC PEF (`Joy!peff`) + `.rsrc` | 0.25 MB / 0.14 MB | 355 | First public release: DyFM, ER, MD, TDM, VK, I Ching (`EasterPram`) |
+| `Argeïphontes Lyre 2.0.4` | Classic PPC PEF (`Joy!peff`) + `.rsrc` | 12.42 MB / 17.65 MB | 1,920 | Major expanded edition: ER, DR, CCC, TDE, RPY, TDM, MD, DyFM, LQ, TDC, `ff` |
+| `Argeïphontes Recalcitrance` | Classic PPC PEF + `.rsrc` | PEF utility | 178 | Batch file renamer (literary/Finnegans Wake/Lojban vocabularies) |
+| `Argeïphontes Type` | Classic PPC PEF + `.rsrc` | PEF utility | 152 | Classic Mac font inspector (`Sangara`, `Amrachushita`, `Vyomapada`) |
+| `Argeïphontes Lyre 3.b3 Summer` | Mac OS X PPC Mach-O (`ObjC++`) | 1.9 MB | unstripped | Transition to Cocoa: introduces `Symple Dynamic State Veryabyll`, Genetic `TDM` |
+| `Argeïphontes Lyre 夏 5` (`five`) | Mac OS X Universal (`ppc_7400` + `i386`) | 4.8 MB (i386) | 2,384 (100% unstripped) | Peak Cocoa suite: `DSV`, `Addycyon`, `Odranoel`, `Caelique`, `Distorquere`, `DyFM` Exp/JI, `Jayb` `_sinepulsewave`, `AudioNoise` |
 
 ---
 
@@ -55,24 +57,27 @@ Chunk sizes and modulation trajectories across `ER`, `DR`, `CCC`, `TDE`, `RPY`, 
 
 ---
 
-## 4. Complete DSP Engine Specifications (All 11 Classic Processors)
+## 4. Complete DSP Engine Specifications (All 16 Curated AL 1–5 Processors)
 
-### 4.1 `DyFM` — Dynamic FM Synthesis (AL1 + AL2 `0x0004bf5c`, `pa_DyFM_Callback` `0x00993204`) `[DUMP]`
-- **Tables**: Dual 400-sample wavetables (Modulator and Carrier) + 4 linearly-interpolated 400-point modulation envelopes (`Fm`, `Fc`, `Index`, `Amp`).
+### 4.1 `DyFM` — Dynamic FM Synthesis (AL 1, 2 & 5 `0x0004bf5c`, `pa_DyFM_Callback` `0x00993204`, `_DyFMCalcAlt`) `[DUMP]`
+- **Tables**: Dual 400-sample wavetables (Modulator and Carrier) + 4 linearly-interpolated 400-point modulation envelopes (`Fm`, `Fc`, `Index`, `Amp`), now including a **7th wavetable** recovered from AL 5's `Jayb` / `Addycyon` `_sinepulsewave` (`0x9b68e`): for $u \in [0, 1)$, $u \le 0.5 \Rightarrow 2u - 1$ (linear ascending ramp), $u > 0.5 \Rightarrow \sin(-2\pi u)$ (inverted sine lobe).
 - **Fixed-Point Phase Accumulator**:
   - Table scale: $L_{\text{fp}} = 400 \times 32768 = 13{,}107{,}200$ (`0x00C80000`).
   - **Zero interpolation**: truncated table index `table[(phase >> 15) % 400]` — preserves the raw 1997 stepped harmonic aliasing and shimmer!
-- **Pitch Scaling (`RatioLogToLin_LinToLog`)**:
-  - Octave Log mode: $f = 8.175798915643705 \cdot 10^{0.301029995663981 \cdot v} = 8.1758 \cdot 2^v$ Hz (MIDI note 0 reference).
-  - Microtonal 24-EDO quarter-tone quantization step: $1/24 = 0.0416666667$.
-- **Exact FM Law**:
-  $$\Delta f = \operatorname{trunc}\!\big(M[\phi_m \gg 15] \cdot I \cdot F_m\big), \quad \text{inc}_c = \operatorname{trunc}\!\left(\frac{13{,}107{,}200 \cdot (F_c + \Delta f)}{f_s}\right) \bmod 13{,}107{,}200$$
-  $$y[n] = C[\phi_c \gg 15] \cdot A$$
-- **`[DESIGN]` Real-Time DAW Modes (v0.2.0 AUv2 `aumf` MIDI-Controlled Effect)**:
+- **3-Way Pitch Scaling (`RatioLogToLin_LinToLog` + AL 5 `_calcjustintonationpitch` `0x9af52`)**:
+  - `0: 12-EDO` Octave Log mode: $f = 8.175798915643705 \cdot 10^{0.301029995663981 \cdot v} = 8.1758 \cdot 2^v$ Hz (MIDI note 0 reference).
+  - `1: 24-EDO 1/4T`: microtonal quarter-tone quantization step $1/24 = 0.0416666667$.
+  - `2: Just Intonation` (AL 5 `_calcjustintonationpitch` `0x9af52`): exact 5-limit chromatic ratios `[1, 25/24, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8]` anchored to C octaves.
+- **Exact Linear & AL 5 Exponential FM Laws**:
+  - Linear (AL 1/2):
+    $$\Delta f = \operatorname{trunc}\!\big(M[\phi_m \gg 15] \cdot I \cdot F_m\big), \quad \text{inc}_c = \operatorname{trunc}\!\left(\frac{13{,}107{,}200 \cdot (F_c + \Delta f)}{f_s}\right) \bmod 13{,}107{,}200$$
+  - Exponential (`dyfm_exp`, AL 5 `_DyFMCalcAlt`): $F_{c,\text{inst}} = F_c \cdot 2^{\text{clamp}(M[\phi_m \gg 15] \cdot I \cdot 0.25,\; -4,\; +4)}$.
+  - Output: $y[n] = C[\phi_c \gg 15] \cdot A$.
+- **`[DESIGN]` Real-Time DAW Modes (AUv2 `aumf` MIDI-Controlled Effect)**:
   1. *Audio -> Mod*: live audio input drives the FM modulator at audio rate, frequency-modulating the 400-point carrier (while still layering any live MIDI chords played on top).
   2. *Audio -> Car*: DyFM phase-modulates the incoming audio through an interpolated delay line + ring-mod carrier blend.
   3. *Synth / MIDI*: **8-voice polyphonic** (`NUM_DYFM_VOICES = 8`) zero-allocation DyFM synthesizer with per-voice Attack (`1..2000 ms`) & Release (`10..4000 ms`) envelopes, Sustain Pedal (CC 64), Pitch Bend (±2 semitones), All Notes Off (CC 123), intelligent voice stealing, and a free-running **DyFM Drone** toggle (`dyfm_drone`).
-  4. **`SYNTH -> FX` Routing (`synth_feed`)**: routes the 8-voice polyphonic `DyFM` synthesizer (and/or Drone) directly into the front of any of the other 10 classic engines (`TDE`, `TDM`, `MD`, `VK`, `ER`, `DR`, `CCC`, `RPY`, `TDC`, `LQ`), turning the entire suite into a playable polyphonic electroacoustic instrument while preserving classic `handleLQplayingkey` MIDI operator triggering on `LQ` when `synth_feed = false`.
+  4. **`SYNTH -> FX` Routing (`synth_feed`)**: routes the 8-voice polyphonic `DyFM` synthesizer (and/or Drone) directly into the front of any of the other 15 engines, turning the entire AL 1–5 suite into a playable polyphonic electroacoustic instrument while preserving classic `handleLQplayingkey` MIDI operator triggering on `LQ` when `synth_feed = false`.
 
 ### 4.2 `TDE` — Time Domain Erosion (AL2 `0x000627e4`, `0x000633bc`, `.Abrade` `0x001c3294`) `[DUMP]`
 - **Fibonacci / Golden Ratio Scale Cascade (`InitFibonacciErosion`)**:
@@ -85,18 +90,23 @@ Chunk sizes and modulation trajectories across `ER`, `DR`, `CCC`, `TDE`, `RPY`, 
   4. **`Negatif Eroysion`**: signed squaring $y = x \cdot |x|$ across Fibonacci sub-chunks — inverse erosion that suppresses low-level background and carves sharp peaks out of silence.
 - **`[DESIGN]`**: Real-time overlap-add streaming frames (windowed with 15% cosine crossfade) run the exact Fibonacci cascade per grain with zero heap allocation.
 
-### 4.3 `TDM` — Time Domain Mutation (AL1 + AL2 `0x0004e1dc..0x0004ec50`) `[DUMP]`
-- **Difference Operator (`.Daleth`, `0x00018c6c`)**: $d_s[n] = s[n] - s[n-1]$, $d_t[n] = t[n] - t[n-1]$.
-- **5 Larry Polansky Morphological Mutations** (mutation index $\omega \in [0, 1]$):
-  - `USI` (Uniform Signed Interval): $m = d_s + \omega (d_t - d_s)$
-  - `ISI` (Irregular Signed Interval): via `Entreatmutation(ω)`, picks $d_t$ with probability $\omega$, else $d_s$
-  - `IUI` (Irregular Unsigned Interval): with probability $\omega$, $\operatorname{sign}(d_s)|d_t|$, else $d_s$
-  - `UUI` (Uniform Unsigned Interval): $\operatorname{sign}(d_s)\big|d_s + \omega(d_t - d_s)\big|$
-  - `LC` (Linear Contour): with probability $\omega$, $\operatorname{sign}(d_t)|d_s|$, else $d_s$
-- **Exact Delta-Emphasis & Leaky Integrator**:
-  - For $\delta \in [-1, +1]$:
-    $$y[n] = \begin{cases} (1 - \delta) m[n] + y[n-1] & \delta \ge 0 \\ m[n] + (1 + \delta) y[n-1] & \delta < 0 \end{cases}$$
-  - **Exact `[DUMP]` leaky decay pole**: $y[n] \leftarrow y[n] \times 0.8888089060783386$ (`IEEE-754 f32 0x3f6388f5`).
+### 4.3 `TDM` — Time Domain Mutation (AL 1/2 `0x0004e1dc..0x0004ec50` & AL 3/5 `MutationChushin` `0x45e6f`) `[DUMP]`
+Dual-era selector (`tdm_era`):
+- **Era 0 — AL 1/2 Polansky Morphological Mutation**:
+  - **Difference Operator (`.Daleth`, `0x00018c6c`)**: $d_s[n] = s[n] - s[n-1]$, $d_t[n] = t[n] - t[n-1]$.
+  - **5 Larry Polansky Morphological Mutations** (mutation index $\omega \in [0, 1]$):
+    - `USI` (Uniform Signed Interval): $m = d_s + \omega (d_t - d_s)$
+    - `ISI` (Irregular Signed Interval): via `Entreatmutation(ω)`, picks $d_t$ with probability $\omega$, else $d_s$
+    - `IUI` (Irregular Unsigned Interval): with probability $\omega$, $\operatorname{sign}(d_s)|d_t|$, else $d_s$
+    - `UUI` (Uniform Unsigned Interval): $\operatorname{sign}(d_s)\big|d_s + \omega(d_t - d_s)\big|$
+    - `LC` (Linear Contour): with probability $\omega$, $\operatorname{sign}(d_t)|d_s|$, else $d_s$
+  - **Exact Delta-Emphasis & Leaky Integrator**:
+    - For $\delta \in [-1, +1]$:
+      $$y[n] = \begin{cases} (1 - \delta) m[n] + y[n-1] & \delta \ge 0 \\ m[n] + (1 + \delta) y[n-1] & \delta < 0 \end{cases}$$
+    - **Exact `[DUMP]` leaky decay pole**: $y[n] \leftarrow y[n] \times 0.8888089060783386$ (`IEEE-754 f32 0x3f6388f5`).
+- **Era 1 — AL 3/5 Genetic Lock/Key Crossover (`MutationChushin::is_young_lady_loves_you` `0x45e6f`, `_Asarguingintothreepiecessaying` `0x45161`)**:
+  - Treats streaming stereo Source and Target frames as chromosomes split at golden-ratio (`0.61803399`) Lock/Key loci.
+  - Performs chromosome crossover, segment swapping, polarity inversion, and stochastic point mutation scaled by `omega`, `delta_emph`, and the Floating Function, with short cosine crossfades at recombination seams.
 
 ### 4.4 `MD` — Morphological Disintegration (AL1 `0x000013d8` + AL2 `0x0004c5d4`) `[DUMP]`
 Both historically distinct algorithms are preserved:
@@ -151,13 +161,50 @@ Exclusive to Argeïphontes Lyre 1.004 (dropped in 2.0, restored here!):
 Real-time stereo granular sea-dance engine with adaptive edge fades (`len > 100 -> 10%`, `len > 50 -> 25%`, `len <= 50 -> 50%`), optional stochastic pre-mix, optional post-glitch sample-duplication stutter, and **all 21 authentic granular operators** (`callingbackWhyghe`):
 0. Pass-through · 1. Decay `0.9x` · 2. Silence drop · 3. Ping-Pong bounce · 4. Reverse · 5. Reverse previous grain · 6. Ghost 50/50 blend with previous grain · 7. Palindrome mirror · 8. Boxcar smear (2..8 taps) · 9. Half-channel hold · 10. Expanding ping-pong stutter (5..50x) · 11. Stereo L/R swap · 12. Sample-dup pitch drop (2..10x) · 13. Stereo attenuation (0.3..0.7x) · 14. Stereo boost (1.1..1.4x) · 15. Left duck (0.4..0.6x) · 16. Right duck (0.4..0.6x) · 17–20. Four cross-channel opposite ramp pans · 21 (20-indexed) 50/50 overdub with previous grain.
 
+### 4.12 `DSV` — Symple Dynamic State Veryabyll (AL 3.b3 & AL 5.07 `_these_are_city_melts_like_ice` `0x5b7d4`, `_svfA` `0x9a78d`) `[DUMP]`
+- **Exact Chamberlin SVF recurrence**:
+  $$l \leftarrow l + f \cdot b, \qquad h = x - l - q \cdot b, \qquad b \leftarrow b + f \cdot h, \qquad n = h + l$$
+- **Variable Oversampling (`rate = 1x..5x`)**: runs `rate` inner SVF ticks per audio sample with $f = \frac{2\pi f_c}{\text{rate} \cdot f_s}$ and damping $q = q_{\text{pct}} \cdot 0.01$ (lower `q_pct` = sharper resonance).
+- **Floating Function Modulation**: continuously sweeps both Center Frequency and Q damping from the marigold `ff` contour (`DynamicStateVeryabyll_center_Function:` / `q_Function:`).
+
+### 4.13 `ADD` — Addycyon, or puttinge to for encrese (AL 5.07 `_ThefirmestfaithisinThefewestwords` `0xcfcdb`, `_derivare` `0xd6e46`, `_yetNonePerceivesItMove` `0xcfc57`, `_muledelayl/r` `0x9b07e`) `[DUMP]`
+- **3-Bank 6-Partial 5-Limit Just Intonation Resynthesizer**:
+  - 3 fundamental banks + 3 derived Just-Intonation overtones using `_calcjustintonationpitch` (`0x9af52`) ratios `[1, 25/24, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8]`; derived partials exceeding `10,000 Hz` fold down by `* 0.5` `[DUMP]`.
+  - Selectable AL 5 oscillator waveforms (`Sine`, `Square`, and exact `_sinepulsewave` `0x9b68e`).
+  - Per-partial SVF (`LP/BP/HP`) filters live input audio to amplitude-modulate each harmonic partial (harmonic vocoder / additive resynthesis).
+- **4-Way Decimating Interpolator (`_theDialStirs` + `_yetNonePerceivesItMove` `0xcfc57`)**: holds 4-point history at decimation stride `1..48` samples and reconstructs via `Linear` (`_iLinear`), `Cosine` (`_iCosine`), `Cubic` (`_iCubic`), or `Hermite` (`_iHermite`, tension = 0, bias = 0 matching `fldz` at `0xcfcb7`).
+- **Stereo Feedback `_muledelayl/r` (`0x9b07e`)**: summed harmonic cloud circulates through stereo feedback delay lines.
+
+### 4.14 `ODR` — Odranoel / L'œil sans yeux (AL 5.07 `asoftsheerGossamerempyreumatic:::` `0x4311d`, `euclidselements::` `PrimeA/B/C`, `TheCaretaker::Itsallforgottennow:::` `0x1c444e`) `[DUMP]`
+- **7-Tap Prime-Length SVF-in-Loop Echo Matrix**:
+  - 7 stereo delay lines whose lengths are locked to distinct prime-ratio spans (`PrimeA/B/C` scaling around base length `12..240 ms`) with stereo `Separation` offset.
+  - Each tap feeds through an in-loop Chamberlin SVF (`LP / HP / BP / Notch`) and feedback `Reduction` gain (`10..88%`).
+  - **4 Authentic Differential Parallel/Series Topologies**: `Parallel Diff` ($e_0 - e_1 + e_2 - e_3 \dots$), `Series Cascade`, `Pair Subtractive`, and `Caretaker 7-Tap` (`e0 - e1`, `m + e2`, `m2 - e3`, ...).
+
+### 4.15 `CAE` — Caelique Meatus Describent Radio (AL 5.07 `chorus_caelique_exercitus_omnis` `0xc4ec5..0xc6820`) `[DUMP]`
+- **8-Voice Orbiting Resonant SVF Chorus**:
+  - **Exact AL 5 Frequency Bands**: `Low` (`20..523.251 Hz`), `Mid` (`523.251..1046.50 Hz`), `High` (`1046.50..8372.02 Hz`), and `Full` (`20..kHz_max`).
+  - Up to 8 bandpass voices (`Density = 2..8`) running **2x-oversampled** Chamberlin SVFs (`_svfA`) whose target center frequencies glide smoothly along `_Cosine_Interpolate` trajectories.
+  - Sinusoidal stereo whirl (`0.5 * sin(whirl) + 0.5`, `0.05..2.5 Hz`), optional dry/fundamental blend (`Fund Gain`), and AL 5 **Channel Disjunction** (`stereoOrbit` independent L/R target orbits).
+
+### 4.16 `DST` — Distorquere, retorquere, obtorquere, contorquere (AL 5.07 `DistorquereChushin` `0xccaeb..0xcd530`, `_foldback` `0x9b325`, `_sixteensweet` `0x9ae6b`) `[DUMP]`
+Captures live zero-crossing wave-cycles (`bufferKumaL/R`, pre-allocated) and transforms each cycle through **all 6 surrealist AL 5 modes** with peak matching and optional `Opaque` full-cycle vs. half-cycle framing:
+0. **`Le Ciel` (`c1275DutyChristians21`)**: asymmetric crest/trough exact `_foldback`:
+   $$\operatorname{foldback}(x, t) = \big|\,|\operatorname{fmod}(x - t,\, 4t)| - 2t\,\big| - t \quad (|x| > t)$$
+   plus plateau clamping.
+1. **`Flots Amers` (`lesFlotsSontAmers`)**: inverted asymmetric wave-cycle foldback.
+2. **`Papillons` (`lesPapillonsSeMettentAChanter`)**: `_foldback` followed by Akira's exact butterfly curve $x \cdot |x - 1.0|$ (crest) / $x \cdot |x + 1.0|$ (trough).
+3. **`Perturbation` (`perturbationElevationAbaissement`)**: 2x octave-up wave-cycle readout (`step += 2`) folded via `_foldback` and summed into the original cycle.
+4. **`Hésitation` (`apresUneLegereHesitation`)**: exact `_sixteensweet` bit-depth reducer `((int)(x * 32768) >> shift) / (32768 >> shift)` with `±0.1` bias and peak matching.
+5. **`Loplop` (`Loplop_l_hirondelle_revient`)**: dual parallel 2x-oversampled Chamberlin SVFs (`_svfA` + `_svfB`) per wave-cycle with peak-matched rescaling.
+
 ---
 
 ## 5. Real-Time DAW Architecture & Safety `[DESIGN]`
 
-- **Zero-Allocation Audio Thread**: All circular buffers (2.0 s stereo history @ up to 192 kHz = 384,000 samples/ch), frozen capture buffer, FFT scratch arrays, grain buffers, and 400-sample wavetables are pre-allocated once in `ArgeiphontesEngine::new()`. Verified by `truce::enable_rt_paranoid!()` + negative control test.
-- **5 Built-In Target Sources** (eliminating offline 2-file batching):
-  `0: Delayed Self` · `1: Reversed Memory` · `2: Frozen Capture` · `3: Cross L/R` · `4: Internal DyFM`
+- **Zero-Allocation Audio Thread**: All circular buffers (2.0 s stereo history @ up to 192 kHz = 384,000 samples/ch), frozen capture buffer, FFT scratch arrays, grain buffers, wave-cycle buffers, 7-tap prime echo lines, `_muledelayl/r`, and 400-sample wavetables are pre-allocated once in `ArgeiphontesEngine::new()`. Verified by `truce::enable_rt_paranoid!()` + negative control test.
+- **6 Built-In Target Sources** (eliminating offline 2-file batching):
+  `0: Delayed Self` · `1: Reversed Memory` · `2: Frozen Capture` · `3: Cross L/R` · `4: Internal DyFM` · `5: Tuned Noise` (envelope-gated AL 5 `AudioNoise` filtered through a Floating-Function-tracked SVF).
 - **I Ching 64-Hexagram Oracle (`iching.rs`)**: Homage to AL 1.004's `i` key / `EasterPram`. Maps all 64 King Wen hexagrams to deterministic PRNG seeds and divinatory parameter mutations.
 - **Safety**: `NoDenormals` (FTZ/DAZ on x86_64 & aarch64), non-finite input sanitization (`NaN`/`Inf` -> `0.0`), soft output safety ceiling (`±2.0` tanh-limited / `±4.0` hard guard), sleep-on-silence for idle CPU, instant 1-block **PANIC** (UI button + parameter + MIDI CC 120).
 
@@ -165,6 +212,6 @@ Real-time stereo granular sea-dance engine with adaptive edge fades (`len > 100 
 
 ## 6. Visual Reference Language `[DUMP]` & `[DESIGN]`
 
-Derived directly from inspection of AL 2.0.4's `PICT` resources (`133, 135, 151, 155, 161, 167, 178, 186, 191, 197, 203`):
+Derived directly from inspection of AL 2.0.4's `PICT` resources (`133, 135, 151, 155, 161, 167, 178, 186, 191, 197, 203`) and AL 5's typography/nomenclature:
 - **Palettes**: *Paper* (archival limestone `#ECEBE6`, celadon slate `#9FA39A`, engraving ink `#1F1F1C`, marigold `#F7C948`), *Lamp* (warm vellum `#E5DAC6`, sepia umber `#5C4F3E`, amber marigold `#EAA828`), and *Night* (dark slate `#181A19`, bone `#E4E2DA`, warm gold `#F2C14E`). Venetian crimson `#B83B2E` is reserved strictly for active/live indicators (Freeze, Panic, active trigger LEDs).
-- **Procedural Engravings**: Monumental cropped modernist letterforms (`DyFM`, `TDE`, `TDM`, `MD`, `VK`, `ER`, `DR`, `CCC`, `RPY`, `TDC`, `LQ`), fine vertical pinstripe hatching, top-edge numeric telemetry stream, Da Vinci golden-ratio proportion arcs ($\varphi = 0.618034$), interactive marigold `ff` Floating Function stave canvas, and interactive 6-line I Ching Hexagram cast plate. Zero copyrighted bitmaps are used.
+- **Procedural Engravings**: Monumental cropped modernist letterforms across all 16 engines (`DyFM`, `TDE`, `TDM`, `MD`, `VK`, `ER`, `DR`, `CCC`, `RPY`, `TDC`, `LQ`, `DSV`, `ADD`, `ODR`, `CAE`, `DST`), adaptive 16-tab ribbon (`1×16` Wide / `2×8` Compact / `6+5+5` Slim), fine vertical pinstripe hatching, top-edge numeric telemetry stream, Da Vinci golden-ratio proportion arcs ($\varphi = 0.618034$), interactive marigold `ff` Floating Function stave canvas, and interactive 6-line I Ching Hexagram cast plate. Zero copyrighted bitmaps are used.

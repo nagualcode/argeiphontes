@@ -9,6 +9,7 @@
 //! - Octave pitch law: `8.175798915643705 * 2^oct` (MIDI note 0 reference)
 //! - Optional 24-EDO quarter-tone quantization (`1/24 = 0.0416666667`)
 
+use crate::dsp::addycyon::{JUST_INTONATION_RATIOS, eval_al5_wave};
 use crate::dsp::floating_fn::{FF_POINTS, FloatingFunctionBank};
 use core::f32::consts::TAU;
 
@@ -56,8 +57,8 @@ pub struct DyFmProcessor {
     sustain_pedal: bool,
     pitch_bend_ratio: f64,
     last_midi_note: Option<u8>,
-    /// Pre-built 400-sample wavetables (0=Sine, 1=Harmonic, 2=Bell, 3=Formant, 4=Saw, 5=FF)
-    tables: [[f32; DYFM_TABLE_LEN]; 6],
+    /// Pre-built 400-sample wavetables (0=Sine, 1=Harmonic, 2=Bell, 3=Formant, 4=Saw, 5=FF, 6=SinePulse AL5)
+    tables: [[f32; DYFM_TABLE_LEN]; 7],
     /// Stereo audio-rate phase-modulation delay line for `Audio->Car` mode
     pm_buf_l: Vec<f32>,
     pm_buf_r: Vec<f32>,
@@ -68,7 +69,7 @@ pub struct DyFmProcessor {
 
 impl DyFmProcessor {
     pub fn new() -> Self {
-        let mut tables = [[0.0_f32; DYFM_TABLE_LEN]; 6];
+        let mut tables = [[0.0_f32; DYFM_TABLE_LEN]; 7];
         for i in 0..DYFM_TABLE_LEN {
             let p = i as f32 / DYFM_TABLE_LEN as f32;
             let th = TAU * p;
@@ -98,6 +99,8 @@ impl DyFmProcessor {
             tables[4][i] = saw * 0.62;
             // 5: FF table (synced live from FloatingFunctionBank)
             tables[5][i] = th.sin();
+            // 6: Exact AL 5 `Jayb` / `Addycyon` `_sinepulsewave` (`0x9b68e`) `[DUMP]`
+            tables[6][i] = eval_al5_wave(2, p);
         }
         Self {
             sr: 48000.0,
@@ -254,16 +257,47 @@ impl DyFmProcessor {
         ff.fill_bipolar_400(&mut self.tables[5]);
     }
 
-    /// Exact `[DUMP]` AL 2.0.4 octave-to-Hz conversion with optional 24-EDO quarter-tone quantization.
+    /// Exact `[DUMP]` AL 2.0.4 octave-to-Hz conversion with 3-way tuning:
+    /// - `0`: 12-EDO continuous octave law `8.1757989 * 2^oct`
+    /// - `1`: 24-EDO quarter-tone quantization (`1/24`)
+    /// - `2`: AL 5 Just Intonation (`_calcjustintonationpitch`, `0x9af52`) `[DUMP]`
     #[allow(clippy::approx_constant)]
     #[inline]
-    pub fn octave_to_hz(oct: f32, quarter_tone: bool) -> f64 {
-        let mut v = oct as f64;
-        if quarter_tone {
-            v = (v / DYFM_QUARTER_STEP).round() * DYFM_QUARTER_STEP;
+    pub fn octave_to_hz_tuned(oct: f32, tuning: usize) -> f64 {
+        let v = oct as f64;
+        match tuning {
+            1 => {
+                let q = (v / DYFM_QUARTER_STEP).round() * DYFM_QUARTER_STEP;
+                DYFM_BASE_HZ * 10.0_f64.powf(0.301_029_995_663_981 * q)
+            }
+            2 => {
+                // Exact AL 5 5-limit Just Intonation (`_calcjustintonationpitch`) anchored to C octaves
+                let semis = (v * 12.0).round() as i32;
+                let oct_i = semis.div_euclid(12);
+                let deg = semis.rem_euclid(12) as usize;
+                let c_oct = DYFM_BASE_HZ * 2.0_f64.powi(oct_i);
+                c_oct * JUST_INTONATION_RATIOS[deg]
+            }
+            _ => DYFM_BASE_HZ * 10.0_f64.powf(0.301_029_995_663_981 * v),
         }
-        // 10^(0.301029995663981 * v) == 2^v
-        DYFM_BASE_HZ * 10.0_f64.powf(0.301_029_995_663_981 * v)
+    }
+
+    /// Backwards-compatible wrapper (`quarter_tone = false -> 12-EDO`, `true -> 24-EDO`).
+    #[inline]
+    pub fn octave_to_hz(oct: f32, quarter_tone: bool) -> f64 {
+        Self::octave_to_hz_tuned(oct, if quarter_tone { 1 } else { 0 })
+    }
+
+    #[inline]
+    fn carrier_freq_fm(fc: f64, fm: f64, mod_val: f64, idx: f64, exp_fm: bool, sr: f64) -> f64 {
+        if exp_fm {
+            // AL 5 `_DyFMCalcAlt` exponential octave-FM law `[DUMP]`
+            let oct_shift = (mod_val * idx * 0.25).clamp(-4.0, 4.0);
+            (fc * 2.0_f64.powf(oct_shift)).clamp(-sr * 0.45, sr * 0.45)
+        } else {
+            // Classic AL 1/2 linear truncated FM law `[DUMP]`
+            fc + (mod_val * idx * fm).trunc()
+        }
     }
 
     #[inline]
@@ -282,7 +316,7 @@ impl DyFmProcessor {
     }
 
     /// Step the 8-voice polyphonic DyFM bank + optional free-running Drone voice.
-    /// Used both in `DyFM` (`Synth/MIDI` mode) and in `Synth -> FX` routing into the other 10 engines!
+    /// Used both in `DyFM` (`Synth/MIDI` mode) and in `Synth -> FX` routing into the other 15 engines!
     #[allow(clippy::too_many_arguments)]
     #[inline]
     pub fn render_poly_synth(
@@ -291,13 +325,14 @@ impl DyFmProcessor {
         mod_ratio: f32,
         index: f32,
         wave: usize,
-        quarter_tone: bool,
+        tuning: usize,
+        exp_fm: bool,
         drone: bool,
         attack_ms: f32,
         release_ms: f32,
         ff_val: f32,
     ) -> (f32, f32) {
-        let tbl = &self.tables[wave.min(5)];
+        let tbl = &self.tables[wave.min(6)];
         let sr = self.sr as f64;
         let ff_bipolar = (ff_val - 0.5) * 2.0;
         let idx_mod = (index * (0.55 + 0.9 * ff_val)) as f64;
@@ -326,7 +361,7 @@ impl DyFmProcessor {
             }
 
             let oct = (v.note as f32) / 12.0;
-            let fc = (Self::octave_to_hz(oct, quarter_tone) * self.pitch_bend_ratio)
+            let fc = (Self::octave_to_hz_tuned(oct, tuning) * self.pitch_bend_ratio)
                 .clamp(16.0, sr * 0.42);
             let fm = (fc * mod_ratio as f64).clamp(4.0, sr * 0.42);
 
@@ -337,11 +372,11 @@ impl DyFmProcessor {
 
             let mod_l = Self::lookup_truncated(tbl, v.mod_phase_l) as f64;
             let mod_r = Self::lookup_truncated(tbl, v.mod_phase_r) as f64;
-            let df_l = (mod_l * idx_mod * fm).trunc();
-            let df_r = (mod_r * idx_mod * fm).trunc();
+            let f_car_l = Self::carrier_freq_fm(fc, fm, mod_l, idx_mod, exp_fm, sr);
+            let f_car_r = Self::carrier_freq_fm(fc * 1.002, fm, mod_r, idx_mod, exp_fm, sr);
 
-            let car_inc_l = ((DYFM_FP_LEN as f64 * (fc + df_l)) / sr).trunc() as i64;
-            let car_inc_r = ((DYFM_FP_LEN as f64 * (fc * 1.002 + df_r)) / sr).trunc() as i64;
+            let car_inc_l = ((DYFM_FP_LEN as f64 * f_car_l) / sr).trunc() as i64;
+            let car_inc_r = ((DYFM_FP_LEN as f64 * f_car_r) / sr).trunc() as i64;
             v.car_phase_l = Self::wrap_fp(v.car_phase_l + car_inc_l);
             v.car_phase_r = Self::wrap_fp(v.car_phase_r + car_inc_r);
 
@@ -355,7 +390,7 @@ impl DyFmProcessor {
         let drone_coeff = if drone { 0.002 } else { 0.004 };
         self.drone_env += (target_drone - self.drone_env) * drone_coeff;
         if self.drone_env > 1e-5 {
-            let fc = (Self::octave_to_hz(carrier_oct + ff_bipolar * 0.25, quarter_tone)
+            let fc = (Self::octave_to_hz_tuned(carrier_oct + ff_bipolar * 0.25, tuning)
                 * self.pitch_bend_ratio)
                 .clamp(16.0, sr * 0.42);
             let fm = (fc * mod_ratio as f64).clamp(4.0, sr * 0.42);
@@ -366,11 +401,11 @@ impl DyFmProcessor {
 
             let mod_l = Self::lookup_truncated(tbl, self.mod_phase_l) as f64;
             let mod_r = Self::lookup_truncated(tbl, self.mod_phase_r) as f64;
-            let df_l = (mod_l * idx_mod * fm).trunc();
-            let df_r = (mod_r * idx_mod * fm).trunc();
+            let f_car_l = Self::carrier_freq_fm(fc, fm, mod_l, idx_mod, exp_fm, sr);
+            let f_car_r = Self::carrier_freq_fm(fc * 1.002, fm, mod_r, idx_mod, exp_fm, sr);
 
-            let car_inc_l = ((DYFM_FP_LEN as f64 * (fc + df_l)) / sr).trunc() as i64;
-            let car_inc_r = ((DYFM_FP_LEN as f64 * (fc * 1.002 + df_r)) / sr).trunc() as i64;
+            let car_inc_l = ((DYFM_FP_LEN as f64 * f_car_l) / sr).trunc() as i64;
+            let car_inc_r = ((DYFM_FP_LEN as f64 * f_car_r) / sr).trunc() as i64;
             self.car_phase_l = Self::wrap_fp(self.car_phase_l + car_inc_l);
             self.car_phase_r = Self::wrap_fp(self.car_phase_r + car_inc_r);
 
@@ -396,7 +431,8 @@ impl DyFmProcessor {
         mod_ratio: f32,
         index: f32,
         wave: usize,
-        quarter_tone: bool,
+        tuning: usize,
+        exp_fm: bool,
         drone: bool,
         attack_ms: f32,
         release_ms: f32,
@@ -414,7 +450,8 @@ impl DyFmProcessor {
                 mod_ratio,
                 index,
                 wave,
-                quarter_tone,
+                tuning,
+                exp_fm,
                 drone,
                 attack_ms,
                 release_ms,
@@ -423,10 +460,10 @@ impl DyFmProcessor {
 
             // If audio enters while no MIDI voices and Drone are active, still trigger classic audio-gated DyFM
             if !self.is_sounding(drone) && self.audio_env > 1e-5 {
-                let tbl = &self.tables[wave.min(5)];
+                let tbl = &self.tables[wave.min(6)];
                 let sr = self.sr as f64;
                 let ff_bipolar = (ff_val - 0.5) * 2.0;
-                let fc = (Self::octave_to_hz(carrier_oct + ff_bipolar * 0.25, quarter_tone)
+                let fc = (Self::octave_to_hz_tuned(carrier_oct + ff_bipolar * 0.25, tuning)
                     * self.pitch_bend_ratio)
                     .clamp(16.0, sr * 0.42);
                 let fm = (fc * mod_ratio as f64).clamp(4.0, sr * 0.42);
@@ -437,10 +474,10 @@ impl DyFmProcessor {
                 self.mod_phase_r = Self::wrap_fp(self.mod_phase_r + mod_inc_r);
                 let mod_l = Self::lookup_truncated(tbl, self.mod_phase_l) as f64;
                 let mod_r = Self::lookup_truncated(tbl, self.mod_phase_r) as f64;
-                let df_l = (mod_l * idx_mod * fm).trunc();
-                let df_r = (mod_r * idx_mod * fm).trunc();
-                let car_inc_l = ((DYFM_FP_LEN as f64 * (fc + df_l)) / sr).trunc() as i64;
-                let car_inc_r = ((DYFM_FP_LEN as f64 * (fc * 1.002 + df_r)) / sr).trunc() as i64;
+                let f_car_l = Self::carrier_freq_fm(fc, fm, mod_l, idx_mod, exp_fm, sr);
+                let f_car_r = Self::carrier_freq_fm(fc * 1.002, fm, mod_r, idx_mod, exp_fm, sr);
+                let car_inc_l = ((DYFM_FP_LEN as f64 * f_car_l) / sr).trunc() as i64;
+                let car_inc_r = ((DYFM_FP_LEN as f64 * f_car_r) / sr).trunc() as i64;
                 self.car_phase_l = Self::wrap_fp(self.car_phase_l + car_inc_l);
                 self.car_phase_r = Self::wrap_fp(self.car_phase_r + car_inc_r);
                 let amp = (self.audio_env * 2.5).min(0.85);
@@ -464,7 +501,7 @@ impl DyFmProcessor {
         } else {
             carrier_oct + ff_bipolar * 0.25
         };
-        let fc = (Self::octave_to_hz(base_oct, quarter_tone) * self.pitch_bend_ratio)
+        let fc = (Self::octave_to_hz_tuned(base_oct, tuning) * self.pitch_bend_ratio)
             .clamp(16.0, sr * 0.42);
         let fm = (fc * mod_ratio as f64).clamp(4.0, sr * 0.42);
         let idx_mod = (index * (0.55 + 0.9 * ff_val)) as f64;
@@ -481,7 +518,8 @@ impl DyFmProcessor {
                 mod_ratio,
                 index,
                 wave,
-                quarter_tone,
+                tuning,
+                exp_fm,
                 drone,
                 attack_ms,
                 release_ms,
@@ -491,14 +529,14 @@ impl DyFmProcessor {
             (0.0, 0.0)
         };
 
-        let tbl = &self.tables[wave.min(5)];
+        let tbl = &self.tables[wave.min(6)];
         if mode == 0 {
             let mod_l = in_l as f64 * 0.8 + Self::lookup_truncated(tbl, self.mod_phase_l) as f64 * 0.2;
             let mod_r = in_r as f64 * 0.8 + Self::lookup_truncated(tbl, self.mod_phase_r) as f64 * 0.2;
-            let df_l = (mod_l * idx_mod * fm).trunc();
-            let df_r = (mod_r * idx_mod * fm).trunc();
-            let car_inc_l = ((DYFM_FP_LEN as f64 * (fc + df_l)) / sr).trunc() as i64;
-            let car_inc_r = ((DYFM_FP_LEN as f64 * (fc * 1.002 + df_r)) / sr).trunc() as i64;
+            let f_car_l = Self::carrier_freq_fm(fc, fm, mod_l, idx_mod, exp_fm, sr);
+            let f_car_r = Self::carrier_freq_fm(fc * 1.002, fm, mod_r, idx_mod, exp_fm, sr);
+            let car_inc_l = ((DYFM_FP_LEN as f64 * f_car_l) / sr).trunc() as i64;
+            let car_inc_r = ((DYFM_FP_LEN as f64 * f_car_r) / sr).trunc() as i64;
             self.car_phase_l = Self::wrap_fp(self.car_phase_l + car_inc_l);
             self.car_phase_r = Self::wrap_fp(self.car_phase_r + car_inc_r);
             let amp = (self.audio_env * 2.2).min(1.0);
@@ -512,10 +550,10 @@ impl DyFmProcessor {
 
             let mod_l = Self::lookup_truncated(tbl, self.mod_phase_l) as f64;
             let mod_r = Self::lookup_truncated(tbl, self.mod_phase_r) as f64;
-            let df_l = (mod_l * idx_mod * fm).trunc();
-            let df_r = (mod_r * idx_mod * fm).trunc();
-            let car_inc_l = ((DYFM_FP_LEN as f64 * (fc + df_l)) / sr).trunc() as i64;
-            let car_inc_r = ((DYFM_FP_LEN as f64 * (fc * 1.002 + df_r)) / sr).trunc() as i64;
+            let f_car_l = Self::carrier_freq_fm(fc, fm, mod_l, idx_mod, exp_fm, sr);
+            let f_car_r = Self::carrier_freq_fm(fc * 1.002, fm, mod_r, idx_mod, exp_fm, sr);
+            let car_inc_l = ((DYFM_FP_LEN as f64 * f_car_l) / sr).trunc() as i64;
+            let car_inc_r = ((DYFM_FP_LEN as f64 * f_car_r) / sr).trunc() as i64;
             self.car_phase_l = Self::wrap_fp(self.car_phase_l + car_inc_l);
             self.car_phase_r = Self::wrap_fp(self.car_phase_r + car_inc_r);
 
@@ -545,6 +583,7 @@ impl DyFmProcessor {
     }
 
     /// Generate an always-running internal DyFM target sample (for `Target Source = Int DyFM`).
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     pub fn process_internal_target(
         &mut self,
@@ -552,12 +591,13 @@ impl DyFmProcessor {
         mod_ratio: f32,
         index: f32,
         wave: usize,
-        quarter_tone: bool,
+        tuning: usize,
+        exp_fm: bool,
         ff_val: f32,
     ) -> (f32, f32) {
-        let tbl = &self.tables[wave.min(5)];
+        let tbl = &self.tables[wave.min(6)];
         let sr = self.sr as f64;
-        let fc = Self::octave_to_hz(carrier_oct + (ff_val - 0.5) * 0.3, quarter_tone)
+        let fc = Self::octave_to_hz_tuned(carrier_oct + (ff_val - 0.5) * 0.3, tuning)
             .clamp(20.0, sr * 0.42);
         let fm = (fc * mod_ratio as f64).clamp(4.0, sr * 0.42);
         let idx_mod = (index * (0.5 + ff_val)) as f64;
@@ -569,10 +609,10 @@ impl DyFmProcessor {
 
         let mod_l = Self::lookup_truncated(tbl, self.mod_phase_l) as f64;
         let mod_r = Self::lookup_truncated(tbl, self.mod_phase_r) as f64;
-        let df_l = (mod_l * idx_mod * fm).trunc();
-        let df_r = (mod_r * idx_mod * fm).trunc();
-        let car_inc_l = ((DYFM_FP_LEN as f64 * (fc + df_l)) / sr).trunc() as i64;
-        let car_inc_r = ((DYFM_FP_LEN as f64 * (fc * 1.002 + df_r)) / sr).trunc() as i64;
+        let f_car_l = Self::carrier_freq_fm(fc, fm, mod_l, idx_mod, exp_fm, sr);
+        let f_car_r = Self::carrier_freq_fm(fc * 1.002, fm, mod_r, idx_mod, exp_fm, sr);
+        let car_inc_l = ((DYFM_FP_LEN as f64 * f_car_l) / sr).trunc() as i64;
+        let car_inc_r = ((DYFM_FP_LEN as f64 * f_car_r) / sr).trunc() as i64;
         self.car_phase_l = Self::wrap_fp(self.car_phase_l + car_inc_l);
         self.car_phase_r = Self::wrap_fp(self.car_phase_r + car_inc_r);
 

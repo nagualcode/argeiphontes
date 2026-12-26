@@ -28,7 +28,8 @@ pub struct FactoryPreset {
     pub dyfm_mod_ratio: f32,
     pub dyfm_index: f32,
     pub dyfm_wave: i64,
-    pub dyfm_quarter_tone: bool,
+    pub dyfm_tuning: i64,
+    pub dyfm_exp: bool,
     pub dyfm_drone: bool,
     pub dyfm_attack_ms: f32,
     pub dyfm_release_ms: f32,
@@ -39,6 +40,7 @@ pub struct FactoryPreset {
     pub tde_depth: f32,
     pub tde_floor_db: f32,
     // TDM
+    pub tdm_era: i64,
     pub tdm_type: i64,
     pub tdm_omega: f32,
     pub tdm_delta_emph: f32,
@@ -90,6 +92,39 @@ pub struct FactoryPreset {
     pub lq_premix: f32,
     pub lq_stutter_prob: f32,
     pub lq_density: f32,
+    // DSV (AL 3 & 5)
+    pub dsv_mode: i64,
+    pub dsv_rate: i64,
+    pub dsv_center_hz: f32,
+    pub dsv_q_pct: f32,
+    pub dsv_ff_mod: f32,
+    // ADD (AL 5)
+    pub add_wave: i64,
+    pub add_interp: i64,
+    pub add_deriv: i64,
+    pub add_freq_hz: f32,
+    pub add_stride: i64,
+    pub add_aside_fb: f32,
+    // ODR (AL 5)
+    pub odr_topo: i64,
+    pub odr_ftype: i64,
+    pub odr_length_ms: f32,
+    pub odr_reduction: f32,
+    pub odr_fc_hz: f32,
+    pub odr_separation: f32,
+    // CAE (AL 5)
+    pub cae_band: i64,
+    pub cae_density: i64,
+    pub cae_whirl_hz: f32,
+    pub cae_khz_max: f32,
+    pub cae_fund_gain: f32,
+    pub cae_stereo_disjoin: bool,
+    // DST (AL 5)
+    pub dst_mode: i64,
+    pub dst_crest: f32,
+    pub dst_trough: f32,
+    pub dst_plateau: f32,
+    pub dst_opaque: bool,
 }
 
 const BASE: FactoryPreset = FactoryPreset {
@@ -112,7 +147,8 @@ const BASE: FactoryPreset = FactoryPreset {
     dyfm_mod_ratio: 2.0,
     dyfm_index: 4.5,
     dyfm_wave: 0,
-    dyfm_quarter_tone: false,
+    dyfm_tuning: 0,
+    dyfm_exp: false,
     dyfm_drone: false,
     dyfm_attack_ms: 12.0,
     dyfm_release_ms: 280.0,
@@ -121,6 +157,7 @@ const BASE: FactoryPreset = FactoryPreset {
     tde_min_ms: 4.5,
     tde_depth: 85.0,
     tde_floor_db: -54.0,
+    tdm_era: 0,
     tdm_type: 0,
     tdm_omega: 50.0,
     tdm_delta_emph: 0.0,
@@ -164,6 +201,34 @@ const BASE: FactoryPreset = FactoryPreset {
     lq_premix: 25.0,
     lq_stutter_prob: 20.0,
     lq_density: 85.0,
+    dsv_mode: 0,
+    dsv_rate: 2,
+    dsv_center_hz: 980.0,
+    dsv_q_pct: 22.0,
+    dsv_ff_mod: 65.0,
+    add_wave: 2,
+    add_interp: 3,
+    add_deriv: 7,
+    add_freq_hz: 220.0,
+    add_stride: 6,
+    add_aside_fb: 45.0,
+    odr_topo: 3,
+    odr_ftype: 0,
+    odr_length_ms: 68.0,
+    odr_reduction: 62.0,
+    odr_fc_hz: 2800.0,
+    odr_separation: 70.0,
+    cae_band: 3,
+    cae_density: 6,
+    cae_whirl_hz: 0.42,
+    cae_khz_max: 6.5,
+    cae_fund_gain: 35.0,
+    cae_stereo_disjoin: true,
+    dst_mode: 2,
+    dst_crest: 0.42,
+    dst_trough: 0.42,
+    dst_plateau: 45.0,
+    dst_opaque: true,
 };
 
 /// 24 factory presets covering all 11 engines, named with Akira Rabelais's exact
@@ -246,7 +311,7 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dyfm_mod_ratio: 1.5,
         dyfm_index: 5.5,
         dyfm_wave: 2,
-        dyfm_quarter_tone: true,
+        dyfm_tuning: 1, // 24-EDO quarter-tones
         ..BASE
     },
     FactoryPreset {
@@ -262,13 +327,13 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dyfm_mod_ratio: core::f32::consts::PI,
         dyfm_index: 7.2,
         dyfm_wave: 5,
-        dyfm_quarter_tone: false,
+        dyfm_tuning: 0,
         ..BASE
     },
     FactoryPreset {
         name: "Mystic Fishy Sandmen",
         category: "Dynamic FM Synthesis",
-        comment: "Classic AL 1/2 400-pt FM drone driven by MIDI or input envelope",
+        comment: "AL 5 SinePulse + Just Intonation Exp-FM synth driven by MIDI or input envelope",
         ff_shape: FfPresetShape::SineArch,
         processor: 0,
         iching_hex: 58,
@@ -276,9 +341,10 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         dyfm_mode: 2,
         dyfm_carrier_oct: 4.0,
         dyfm_mod_ratio: 2.756,
-        dyfm_index: 6.4,
-        dyfm_wave: 1,
-        dyfm_quarter_tone: false,
+        dyfm_index: 5.2,
+        dyfm_wave: 6, // AL 5 SinePulse!
+        dyfm_tuning: 2, // AL 5 Just Intonation!
+        dyfm_exp: true,
         ..BASE
     },
 
@@ -663,6 +729,167 @@ pub const FACTORY_PRESETS: &[FactoryPreset] = &[
         ccc_ir_tilt: 15.0,
         ..BASE
     },
+    FactoryPreset {
+        name: "Just Intonation Starlight",
+        category: "MIDI Synth",
+        comment: "8-voice AL 5 Just-Intonation SinePulse Exp-FM routed into 7-Echo Odranoel Labyrinth",
+        ff_shape: FfPresetShape::GoldenSpiral,
+        processor: 13,
+        iching_hex: 11,
+        mix: 82.0,
+        synth_feed: true,
+        dyfm_mode: 2,
+        dyfm_mod_ratio: 1.5,
+        dyfm_index: 2.8,
+        dyfm_wave: 6, // SinePulse AL5
+        dyfm_tuning: 2, // Just Intonation
+        dyfm_exp: true,
+        dyfm_attack_ms: 55.0,
+        dyfm_release_ms: 1200.0,
+        odr_topo: 3,
+        odr_ftype: 0,
+        odr_length_ms: 82.0,
+        odr_reduction: 68.0,
+        odr_fc_hz: 3200.0,
+        odr_separation: 85.0,
+        ..BASE
+    },
+
+    // ── Era AL 3 & AL 5 Curated Expansion ───────────────────────────────────
+    FactoryPreset {
+        name: "Dark Backward Abisme",
+        category: "Time Domain Mutation",
+        comment: "AL 3/5 Genetic Algorithm golden-ratio Lock/Key crossover with Tuned Noise Target",
+        ff_shape: FfPresetShape::ChaosWalk,
+        processor: 2,
+        target_source: 5, // AL 5 Tuned Noise!
+        ff_rate_hz: 0.65,
+        iching_hex: 49,
+        mix: 92.0,
+        tdm_era: 1, // AL 3/5 Genetic!
+        tdm_type: 1,
+        tdm_omega: 68.0,
+        tdm_delta_emph: 35.0,
+        tdm_leak: 0.92,
+        tdm_ff_mod: 40.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Roofes With Great Crests",
+        category: "Dynamic State Veryabyll",
+        comment: "AL 3/5 5x oversampled resonant Bandpass Chamberlin SVF sculpted by Floating Function",
+        ff_shape: FfPresetShape::GoldenSpiral,
+        processor: 11,
+        ff_rate_hz: 0.48,
+        iching_hex: 57,
+        mix: 94.0,
+        dsv_mode: 2, // Band Pass
+        dsv_rate: 4, // 5x oversampled
+        dsv_center_hz: 1150.0,
+        dsv_q_pct: 14.0,
+        dsv_ff_mod: 78.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "The Art Of Nombryng",
+        category: "Addycyon",
+        comment: "AL 5 Just-Intonation SinePulse 6-partial harmonic cloud + Hermite decimator + MuleDelay",
+        ff_shape: FfPresetShape::SineArch,
+        processor: 12,
+        ff_rate_hz: 0.24,
+        iching_hex: 42,
+        mix: 86.0,
+        add_wave: 2, // SinePulse
+        add_interp: 3, // Hermite
+        add_deriv: 7, // 3:2 Perfect Fifth JI
+        add_freq_hz: 220.0,
+        add_stride: 7,
+        add_aside_fb: 54.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "La Femme Cent Tetes",
+        category: "Odranoel",
+        comment: "AL 5 L'oeil sans yeux 7-Echo prime Labyrinth with warm in-loop LP SVF diffusion",
+        ff_shape: FfPresetShape::GoldenSpiral,
+        processor: 13,
+        ff_rate_hz: 0.16,
+        iching_hex: 63,
+        mix: 76.0,
+        odr_topo: 3, // 7-Echo Labyrinth
+        odr_ftype: 0, // LP
+        odr_length_ms: 95.0,
+        odr_reduction: 68.0,
+        odr_fc_hz: 2600.0,
+        odr_separation: 82.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Savez-Vous Planter Les Choux",
+        category: "Odranoel",
+        comment: "AL 5 4-Echo differential parallel/series matrix with crisp bandpass SVF echoes",
+        ff_shape: FfPresetShape::DualPeak,
+        processor: 13,
+        ff_rate_hz: 0.55,
+        iching_hex: 30,
+        mix: 72.0,
+        odr_topo: 0, // 4-Echo Diff
+        odr_ftype: 2, // BP
+        odr_length_ms: 48.0,
+        odr_reduction: 58.0,
+        odr_fc_hz: 1850.0,
+        odr_separation: 65.0,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Surgentia Sidera Dicent",
+        category: "Caelique",
+        comment: "AL 5 6-voice orbiting resonant SVF chorus with quadrature stereo channel disjunction",
+        ff_shape: FfPresetShape::SineArch,
+        processor: 14,
+        ff_rate_hz: 0.22,
+        iching_hex: 1,
+        mix: 88.0,
+        cae_band: 3, // Full Orbit
+        cae_density: 6,
+        cae_whirl_hz: 0.38,
+        cae_khz_max: 6.8,
+        cae_fund_gain: 35.0,
+        cae_stereo_disjoin: true,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Les Papillons Chantent",
+        category: "Distorquere",
+        comment: "AL 5 wave-cycle foldback + Akira's butterfly transfer curve x*|x - 1.0|",
+        ff_shape: FfPresetShape::RampDown,
+        processor: 15,
+        ff_rate_hz: 0.42,
+        iching_hex: 51,
+        mix: 88.0,
+        dst_mode: 2, // Papillons
+        dst_crest: 0.38,
+        dst_trough: 0.46,
+        dst_plateau: 52.0,
+        dst_opaque: true,
+        ..BASE
+    },
+    FactoryPreset {
+        name: "Loplop L'Hirondelle",
+        category: "Distorquere",
+        comment: "AL 5 dual parallel 2x-oversampled SVF wave-cycle distortion with peak rescaling",
+        ff_shape: FfPresetShape::DualPeak,
+        processor: 15,
+        ff_rate_hz: 0.31,
+        iching_hex: 38,
+        mix: 84.0,
+        dst_mode: 5, // Loplop SVF
+        dst_crest: 0.55,
+        dst_trough: 0.32,
+        dst_plateau: 62.0,
+        dst_opaque: true,
+        ..BASE
+    },
 ];
 
 pub fn apply_preset(
@@ -688,7 +915,8 @@ pub fn apply_preset(
     params.dyfm_mod_ratio.set_value(preset.dyfm_mod_ratio as f64);
     params.dyfm_index.set_value(preset.dyfm_index as f64);
     params.dyfm_wave.set_value(preset.dyfm_wave);
-    params.dyfm_quarter_tone.set_value(preset.dyfm_quarter_tone);
+    params.dyfm_tuning.set_value(preset.dyfm_tuning);
+    params.dyfm_exp.set_value(preset.dyfm_exp);
     params.dyfm_drone.set_value(preset.dyfm_drone);
     params.dyfm_attack_ms.set_value(preset.dyfm_attack_ms as f64);
     params.dyfm_release_ms.set_value(preset.dyfm_release_ms as f64);
@@ -699,6 +927,7 @@ pub fn apply_preset(
     params.tde_depth.set_value(preset.tde_depth as f64);
     params.tde_floor_db.set_value(preset.tde_floor_db as f64);
 
+    params.tdm_era.set_value(preset.tdm_era);
     params.tdm_type.set_value(preset.tdm_type);
     params.tdm_omega.set_value(preset.tdm_omega as f64);
     params.tdm_delta_emph.set_value(preset.tdm_delta_emph as f64);
@@ -751,6 +980,39 @@ pub fn apply_preset(
     params.lq_stutter_prob.set_value(preset.lq_stutter_prob as f64);
     params.lq_density.set_value(preset.lq_density as f64);
 
+    params.dsv_mode.set_value(preset.dsv_mode);
+    params.dsv_rate.set_value(preset.dsv_rate);
+    params.dsv_center_hz.set_value(preset.dsv_center_hz as f64);
+    params.dsv_q_pct.set_value(preset.dsv_q_pct as f64);
+    params.dsv_ff_mod.set_value(preset.dsv_ff_mod as f64);
+
+    params.add_wave.set_value(preset.add_wave);
+    params.add_interp.set_value(preset.add_interp);
+    params.add_deriv.set_value(preset.add_deriv);
+    params.add_freq_hz.set_value(preset.add_freq_hz as f64);
+    params.add_stride.set_value(preset.add_stride);
+    params.add_aside_fb.set_value(preset.add_aside_fb as f64);
+
+    params.odr_topo.set_value(preset.odr_topo);
+    params.odr_ftype.set_value(preset.odr_ftype);
+    params.odr_length_ms.set_value(preset.odr_length_ms as f64);
+    params.odr_reduction.set_value(preset.odr_reduction as f64);
+    params.odr_fc_hz.set_value(preset.odr_fc_hz as f64);
+    params.odr_separation.set_value(preset.odr_separation as f64);
+
+    params.cae_band.set_value(preset.cae_band);
+    params.cae_density.set_value(preset.cae_density);
+    params.cae_whirl_hz.set_value(preset.cae_whirl_hz as f64);
+    params.cae_khz_max.set_value(preset.cae_khz_max as f64);
+    params.cae_fund_gain.set_value(preset.cae_fund_gain as f64);
+    params.cae_stereo_disjoin.set_value(preset.cae_stereo_disjoin);
+
+    params.dst_mode.set_value(preset.dst_mode);
+    params.dst_crest.set_value(preset.dst_crest as f64);
+    params.dst_trough.set_value(preset.dst_trough as f64);
+    params.dst_plateau.set_value(preset.dst_plateau as f64);
+    params.dst_opaque.set_value(preset.dst_opaque);
+
     if let Some(ff) = ff_bank {
         ff.load_preset(preset.ff_shape);
     }
@@ -785,7 +1047,8 @@ dyfm_carrier_oct = {dyfm_carrier_oct:.4}
 dyfm_mod_ratio = {dyfm_mod_ratio:.4}
 dyfm_index = {dyfm_index:.4}
 dyfm_wave = {dyfm_wave}
-dyfm_quarter_tone = {dyfm_quarter_tone}
+dyfm_tuning = {dyfm_tuning}
+dyfm_exp = {dyfm_exp}
 dyfm_drone = {dyfm_drone}
 dyfm_attack_ms = {dyfm_attack_ms:.4}
 dyfm_release_ms = {dyfm_release_ms:.4}
@@ -794,6 +1057,7 @@ tde_chunk_ms = {tde_chunk_ms:.4}
 tde_min_ms = {tde_min_ms:.4}
 tde_depth = {tde_depth:.4}
 tde_floor_db = {tde_floor_db:.4}
+tdm_era = {tdm_era}
 tdm_type = {tdm_type}
 tdm_omega = {tdm_omega:.4}
 tdm_delta_emph = {tdm_delta_emph:.4}
@@ -837,6 +1101,34 @@ lq_op_mode = {lq_op_mode}
 lq_premix = {lq_premix:.4}
 lq_stutter_prob = {lq_stutter_prob:.4}
 lq_density = {lq_density:.4}
+dsv_mode = {dsv_mode}
+dsv_rate = {dsv_rate}
+dsv_center_hz = {dsv_center_hz:.4}
+dsv_q_pct = {dsv_q_pct:.4}
+dsv_ff_mod = {dsv_ff_mod:.4}
+add_wave = {add_wave}
+add_interp = {add_interp}
+add_deriv = {add_deriv}
+add_freq_hz = {add_freq_hz:.4}
+add_stride = {add_stride}
+add_aside_fb = {add_aside_fb:.4}
+odr_topo = {odr_topo}
+odr_ftype = {odr_ftype}
+odr_length_ms = {odr_length_ms:.4}
+odr_reduction = {odr_reduction:.4}
+odr_fc_hz = {odr_fc_hz:.4}
+odr_separation = {odr_separation:.4}
+cae_band = {cae_band}
+cae_density = {cae_density}
+cae_whirl_hz = {cae_whirl_hz:.4}
+cae_khz_max = {cae_khz_max:.4}
+cae_fund_gain = {cae_fund_gain:.4}
+cae_stereo_disjoin = {cae_stereo_disjoin}
+dst_mode = {dst_mode}
+dst_crest = {dst_crest:.4}
+dst_trough = {dst_trough:.4}
+dst_plateau = {dst_plateau:.4}
+dst_opaque = {dst_opaque}
 "#,
         uuid_tail = index + 1,
         name = preset.name,
@@ -857,7 +1149,8 @@ lq_density = {lq_density:.4}
         dyfm_mod_ratio = preset.dyfm_mod_ratio,
         dyfm_index = preset.dyfm_index,
         dyfm_wave = preset.dyfm_wave,
-        dyfm_quarter_tone = b(preset.dyfm_quarter_tone),
+        dyfm_tuning = preset.dyfm_tuning,
+        dyfm_exp = b(preset.dyfm_exp),
         dyfm_drone = b(preset.dyfm_drone),
         dyfm_attack_ms = preset.dyfm_attack_ms,
         dyfm_release_ms = preset.dyfm_release_ms,
@@ -866,6 +1159,7 @@ lq_density = {lq_density:.4}
         tde_min_ms = preset.tde_min_ms,
         tde_depth = preset.tde_depth,
         tde_floor_db = preset.tde_floor_db,
+        tdm_era = preset.tdm_era,
         tdm_type = preset.tdm_type,
         tdm_omega = preset.tdm_omega,
         tdm_delta_emph = preset.tdm_delta_emph,
@@ -909,5 +1203,33 @@ lq_density = {lq_density:.4}
         lq_premix = preset.lq_premix,
         lq_stutter_prob = preset.lq_stutter_prob,
         lq_density = preset.lq_density,
+        dsv_mode = preset.dsv_mode,
+        dsv_rate = preset.dsv_rate,
+        dsv_center_hz = preset.dsv_center_hz,
+        dsv_q_pct = preset.dsv_q_pct,
+        dsv_ff_mod = preset.dsv_ff_mod,
+        add_wave = preset.add_wave,
+        add_interp = preset.add_interp,
+        add_deriv = preset.add_deriv,
+        add_freq_hz = preset.add_freq_hz,
+        add_stride = preset.add_stride,
+        add_aside_fb = preset.add_aside_fb,
+        odr_topo = preset.odr_topo,
+        odr_ftype = preset.odr_ftype,
+        odr_length_ms = preset.odr_length_ms,
+        odr_reduction = preset.odr_reduction,
+        odr_fc_hz = preset.odr_fc_hz,
+        odr_separation = preset.odr_separation,
+        cae_band = preset.cae_band,
+        cae_density = preset.cae_density,
+        cae_whirl_hz = preset.cae_whirl_hz,
+        cae_khz_max = preset.cae_khz_max,
+        cae_fund_gain = preset.cae_fund_gain,
+        cae_stereo_disjoin = b(preset.cae_stereo_disjoin),
+        dst_mode = preset.dst_mode,
+        dst_crest = preset.dst_crest,
+        dst_trough = preset.dst_trough,
+        dst_plateau = preset.dst_plateau,
+        dst_opaque = b(preset.dst_opaque),
     )
 }

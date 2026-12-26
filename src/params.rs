@@ -1,15 +1,19 @@
-//! Full automatable parameter surface for Argeïphontes Lyre.
+//! Full automatable parameter surface for Argeïphontes Lyre (v0.3.0 — Era AL 1–5).
 //!
-//! Unifies all 11 electroacoustic engines recovered from Argeïphontes Lyre 1.004
-//! (1997) and 2.0.4 (2000–2003), plus Floating Function (`ff`), Target routing,
-//! Freeze, Panic, I Ching 64-hexagram seed, and palette selector.
+//! Unifies all 16 electroacoustic engines recovered via white-box disassembly from
+//! Argeïphontes Lyre 1.004 (1997), 2.0.4 (2000–2003), 3.b3 (2005), and 夏 5 (2009–2011):
+//! 11 classic AL 1/2 engines + 5 curated AL 3–5 engines (`DSV`, `ADD`, `ODR`, `CAE`, `DST`),
+//! plus 8-voice polyphonic `DyFM` (with AL 5 Exp FM, Just Intonation & SinePulse), dual-era
+//! `TDM` (Polansky + AL 3/5 Genetic), 6 Target sources (including AL 5 Tuned Noise),
+//! Floating Function (`ff`), Freeze, Panic, I Ching 64-hexagram seed, and 3 archival palettes.
 
 use truce::prelude::*;
 
-pub const NUM_PROCESSORS: usize = 11;
+pub const NUM_PROCESSORS: usize = 16;
 
 pub const PROCESSOR_CODES: [&str; NUM_PROCESSORS] = [
-    "DyFM", "TDE", "TDM", "MD", "VK", "ER", "DR", "CCC", "RPY", "TDC", "LQ",
+    "DyFM", "TDE", "TDM", "MD", "VK", "ER", "DR", "CCC",
+    "RPY", "TDC", "LQ", "DSV", "ADD", "ODR", "CAE", "DST",
 ];
 
 pub const PROCESSOR_FULL_NAMES: [&str; NUM_PROCESSORS] = [
@@ -24,12 +28,17 @@ pub const PROCESSOR_FULL_NAMES: [&str; NUM_PROCESSORS] = [
     "Replacementinglyed",
     "Time Domain Compression",
     "Lobster Quadrille",
+    "Dynamic State Veryabyll",
+    "Addycyon (Addicio)",
+    "Odranoel (L'œil sans yeux)",
+    "Caelique Meatus",
+    "Distorquere",
 ];
 
 pub const PROCESSOR_ERA_TAGS: [&str; NUM_PROCESSORS] = [
-    "AL 1 & 2",
+    "AL 1–5",
     "AL 2.0.4",
-    "AL 1 & 2",
+    "AL 1–5",
     "AL 1 & 2",
     "AL 1.004",
     "AL 1 & 2",
@@ -38,14 +47,20 @@ pub const PROCESSOR_ERA_TAGS: [&str; NUM_PROCESSORS] = [
     "AL 2.0.4",
     "AL 2.0.4",
     "AL 2.0.4",
+    "AL 3 & 5",
+    "AL 5",
+    "AL 5",
+    "AL 5",
+    "AL 5",
 ];
 
-pub const TARGET_SOURCE_NAMES: [&str; 5] = [
+pub const TARGET_SOURCE_NAMES: [&str; 6] = [
     "Delayed Self",
     "Reversed",
     "Frozen",
     "Cross L/R",
     "Int DyFM",
+    "Tuned Noise",
 ];
 
 /// All 9 window functions from AL 2.0.4 `GetWindow` (`0x172fc`) [DUMP].
@@ -73,7 +88,16 @@ pub const FF_MODE_NAMES: [&str; 5] = [
 pub const THEME_NAMES: [&str; 3] = ["Paper", "Lamp", "Night"];
 
 pub const DYFM_MODE_NAMES: [&str; 3] = ["Audio->Mod", "Audio->Car", "Synth/MIDI"];
-pub const DYFM_WAVE_NAMES: [&str; 6] = ["Sine", "Harmonic", "Bell", "Formant", "Saw", "FF Table"];
+pub const DYFM_WAVE_NAMES: [&str; 7] = [
+    "Sine",
+    "Harmonic",
+    "Bell",
+    "Formant",
+    "Saw",
+    "FF Table",
+    "SinePulse",
+];
+pub const DYFM_TUNING_NAMES: [&str; 3] = ["12-EDO", "24-EDO 1/4T", "Just Inton"];
 
 /// Authentic `MENU 148: TDE FLEWOUERE` names [DUMP].
 pub const TDE_FLAVOR_NAMES: [&str; 5] = [
@@ -83,6 +107,9 @@ pub const TDE_FLAVOR_NAMES: [&str; 5] = [
     "Vext",
     "Negatif",
 ];
+
+/// Dual-era TDM selector: AL 1/2 Larry Polansky vs AL 3/5 Genetic Algorithm [DUMP].
+pub const TDM_ERA_NAMES: [&str; 2] = ["AL1/2 Polansky", "AL3/5 Genetic"];
 
 /// All 5 Larry Polansky morphological mutations in AL1/AL2 `Process_TDM` [DUMP].
 pub const TDM_TYPE_NAMES: [&str; 5] = ["USI", "ISI", "IUI", "UUI", "LC"];
@@ -121,13 +148,58 @@ pub const LQ_OP_NAMES: [&str; 22] = [
     "20 Overdub 50%",
 ];
 
+// ── AL 3–5 Engine Label Banks [DUMP] ────────────────────────────────────────
+
+pub const SVF_MODE_NAMES: [&str; 4] = ["Low Pass", "High Pass", "Band Pass", "Notch"];
+pub const DSV_RATE_NAMES: [&str; 5] = ["1x", "2x", "3x", "4x", "5x"];
+
+pub const ADD_WAVE_NAMES: [&str; 3] = ["Sine", "Square", "SinePulse"];
+pub const ADD_INTERP_NAMES: [&str; 4] = ["Linear", "Cosine", "Cubic", "Hermite"];
+pub const ADD_DERIV_NAMES: [&str; 12] = [
+    "1:1 Unison",
+    "25:24 Chr",
+    "9:8 Maj2",
+    "6:5 Min3",
+    "5:4 Maj3",
+    "4:3 P4",
+    "45:32 Aug4",
+    "3:2 P5",
+    "8:5 Min6",
+    "5:3 Maj6",
+    "9:5 Min7",
+    "15:8 Maj7",
+];
+
+pub const ODR_TOPO_NAMES: [&str; 4] = [
+    "4-Echo Diff",
+    "5-Echo Casc",
+    "6-Echo Para",
+    "7-Echo Laby",
+];
+
+pub const CAE_BAND_NAMES: [&str; 4] = [
+    "Low 20-523",
+    "Mid 523-1k",
+    "High 1k-8k",
+    "Full Orbit",
+];
+
+pub const DST_MODE_NAMES: [&str; 6] = [
+    "Le Ciel Fold",
+    "Flots Amers",
+    "Papillons",
+    "Perturb 2x",
+    "Hesit 16-Swt",
+    "Loplop SVF",
+];
+
 #[derive(Params)]
 pub struct ArgeiphontesParams {
     // ── Global Controls ─────────────────────────────────────────────────────
-    #[param(name = "Processor", range = "discrete(0, 10)", default = 1)]
+    #[param(name = "Processor", range = "discrete(0, 15)", default = 1)]
     pub processor: IntParam,
 
-    #[param(name = "Target Source", range = "discrete(0, 4)", default = 0)]
+    #[param(name = "Target Source", range = "discrete(0, 5)", default = 0)]
     pub target_source: IntParam,
 
     #[param(name = "Target Delay", range = "log(10, 1800)", default = 180.0, unit = "ms", smooth = "exp(15)")]
@@ -163,7 +235,7 @@ pub struct ArgeiphontesParams {
     #[param(name = "Synth To FX", default = false)]
     pub synth_feed: BoolParam,
 
-    // ── 0: DyFM — Dynamic FM Synthesis (8-Voice Polyphonic + Drone) ─────────
+    // ── 0: DyFM — Dynamic FM Synthesis (8-Voice Poly + AL 5 Exp/JI/SinePulse) ─
     #[param(name = "DyFM Mode", range = "discrete(0, 2)", default = 0)]
     pub dyfm_mode: IntParam,
 
@@ -176,11 +248,14 @@ pub struct ArgeiphontesParams {
     #[param(name = "DyFM Index", range = "linear(0, 20)", default = 4.5, smooth = "exp(10)")]
     pub dyfm_index: FloatParam,
 
-    #[param(name = "DyFM Wave", range = "discrete(0, 5)", default = 0)]
+    #[param(name = "DyFM Wave", range = "discrete(0, 6)", default = 0)]
     pub dyfm_wave: IntParam,
 
-    #[param(name = "DyFM 24-EDO", default = false)]
-    pub dyfm_quarter_tone: BoolParam,
+    #[param(name = "DyFM Tuning", range = "discrete(0, 2)", default = 0)]
+    pub dyfm_tuning: IntParam,
+
+    #[param(name = "DyFM Exp FM", default = false)]
+    pub dyfm_exp: BoolParam,
 
     #[param(name = "DyFM Drone", default = false)]
     pub dyfm_drone: BoolParam,
@@ -207,7 +282,10 @@ pub struct ArgeiphontesParams {
     #[param(name = "TDE Floor", range = "linear(-72, -12)", default = -54.0, unit = "dB", smooth = "exp(10)")]
     pub tde_floor_db: FloatParam,
 
-    // ── 2: TDM — Time Domain Mutation ───────────────────────────────────────
+    // ── 2: TDM — Time Domain Mutation (AL 1/2 Polansky + AL 3/5 Genetic) ───
+    #[param(name = "TDM Era", range = "discrete(0, 1)", default = 0)]
+    pub tdm_era: IntParam,
+
     #[param(name = "TDM Type", range = "discrete(0, 4)", default = 0)]
     pub tdm_type: IntParam,
 
@@ -344,4 +422,93 @@ pub struct ArgeiphontesParams {
 
     #[param(name = "LQ Density", range = "linear(1, 100)", default = 85.0, smooth = "exp(10)")]
     pub lq_density: FloatParam,
+
+    // ── 11: DSV — Symple Dynamic State Veryabyll (AL 3 & AL 5) ─────────────
+    #[param(name = "DSV Mode", range = "discrete(0, 3)", default = 0)]
+    pub dsv_mode: IntParam,
+
+    #[param(name = "DSV Rate", range = "discrete(0, 4)", default = 2)]
+    pub dsv_rate: IntParam,
+
+    #[param(name = "DSV Center", range = "log(40, 14000)", default = 980.0, smooth = "exp(10)")]
+    pub dsv_center_hz: FloatParam,
+
+    #[param(name = "DSV Q Damp", range = "linear(5, 100)", default = 22.0, smooth = "exp(10)")]
+    pub dsv_q_pct: FloatParam,
+
+    #[param(name = "DSV FF Mod", range = "linear(0, 100)", default = 65.0, smooth = "exp(10)")]
+    pub dsv_ff_mod: FloatParam,
+
+    // ── 12: ADD — Addycyon (AL 5 Just-Intonation Resynth + Interp + MuleDelay)
+    #[param(name = "ADD Wave", range = "discrete(0, 2)", default = 2)]
+    pub add_wave: IntParam,
+
+    #[param(name = "ADD Interp", range = "discrete(0, 3)", default = 3)]
+    pub add_interp: IntParam,
+
+    #[param(name = "ADD Deriv JI", range = "discrete(0, 11)", default = 7)]
+    pub add_deriv: IntParam,
+
+    #[param(name = "ADD Base Freq", range = "log(40, 2000)", default = 220.0, smooth = "exp(10)")]
+    pub add_freq_hz: FloatParam,
+
+    #[param(name = "ADD Stride", range = "discrete(1, 48)", default = 6)]
+    pub add_stride: IntParam,
+
+    #[param(name = "ADD Mule Fdbk", range = "linear(0, 88)", default = 45.0, smooth = "exp(10)")]
+    pub add_aside_fb: FloatParam,
+
+    // ── 13: ODR — Odranoel / L'oeil sans yeux (AL 5 7-Echo SVF Matrix) ──────
+    #[param(name = "ODR Topology", range = "discrete(0, 3)", default = 3)]
+    pub odr_topo: IntParam,
+
+    #[param(name = "ODR Filter", range = "discrete(0, 3)", default = 0)]
+    pub odr_ftype: IntParam,
+
+    #[param(name = "ODR Length", range = "log(12, 240)", default = 68.0, unit = "ms", smooth = "exp(15)")]
+    pub odr_length_ms: FloatParam,
+
+    #[param(name = "ODR Reduction", range = "linear(10, 88)", default = 62.0, smooth = "exp(10)")]
+    pub odr_reduction: FloatParam,
+
+    #[param(name = "ODR Cutoff", range = "log(120, 12000)", default = 2800.0, smooth = "exp(10)")]
+    pub odr_fc_hz: FloatParam,
+
+    #[param(name = "ODR Separation", range = "linear(0, 100)", default = 70.0, smooth = "exp(10)")]
+    pub odr_separation: FloatParam,
+
+    // ── 14: CAE — Caelique Meatus (AL 5 Orbital SVF Chorus) ─────────────────
+    #[param(name = "CAE Band", range = "discrete(0, 3)", default = 3)]
+    pub cae_band: IntParam,
+
+    #[param(name = "CAE Density", range = "discrete(2, 8)", default = 6)]
+    pub cae_density: IntParam,
+
+    #[param(name = "CAE Whirl", range = "log(0.05, 2.5)", default = 0.42, smooth = "exp(10)")]
+    pub cae_whirl_hz: FloatParam,
+
+    #[param(name = "CAE Max kHz", range = "linear(0.8, 12.0)", default = 6.5, smooth = "exp(10)")]
+    pub cae_khz_max: FloatParam,
+
+    #[param(name = "CAE Fund Gain", range = "linear(0, 100)", default = 35.0, smooth = "exp(10)")]
+    pub cae_fund_gain: FloatParam,
+
+    #[param(name = "CAE Disjoin", default = true)]
+    pub cae_stereo_disjoin: BoolParam,
+
+    // ── 15: DST — Distorquere (AL 5 6-Mode Wave-Cycle Distortion) ───────────
+    #[param(name = "DST Mode", range = "discrete(0, 5)", default = 2)]
+    pub dst_mode: IntParam,
+
+    #[param(name = "DST Crest", range = "linear(0.08, 1.0)", default = 0.42, smooth = "exp(10)")]
+    pub dst_crest: FloatParam,
+
+    #[param(name = "DST Trough", range = "linear(0.08, 1.0)", default = 0.42, smooth = "exp(10)")]
+    pub dst_trough: FloatParam,
+
+    #[param(name = "DST Plateau", range = "linear(0, 100)", default = 45.0, smooth = "exp(10)")]
+    pub dst_plateau: FloatParam,
+
+    #[param(name = "DST Opaque", default = true)]
+    pub dst_opaque: BoolParam,
 }
