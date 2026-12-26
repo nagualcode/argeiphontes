@@ -703,6 +703,20 @@ fn disintegration_replays_slices_at_the_speed_they_were_recorded() {
     assert!(level(440.0) < level(220.0) - 30.0, "octave at {:.1} dB, note at {:.1} dB", level(440.0), level(220.0));
 }
 
+#[test]
+fn the_safety_saturators_have_no_step() {
+    for (knee, ceiling) in [(1.9_f32, 2.5_f32), (0.9, 1.25)] {
+        let mut last = 0.0_f32;
+        for i in 1..=100_000 {
+            let y = fastmath::soft_ceiling(i as f32 * 1e-4, knee, ceiling);
+            assert!(y >= last - 1e-6 && y - last < 1.1e-4, "step at {}", i as f32 * 1e-4);
+            assert!(y <= ceiling);
+            last = y;
+        }
+    }
+    assert_eq!(fastmath::soft_ceiling(-3.0, 1.9, 2.5), -fastmath::soft_ceiling(3.0, 1.9, 2.5));
+}
+
 // ── 3. White-Box [DUMP] DSP Formula Verification Tests ──────────────────────
 
 #[test]

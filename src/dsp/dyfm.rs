@@ -23,6 +23,7 @@ pub const DYFM_TABLE_LEN: usize = FF_POINTS; // 400
 pub const DYFM_BASE_HZ: f64 = 8.175_798_915_643_705;
 /// [DUMP] `10^(0.301029995663981 * oct)` is how AL 2 spells `2^oct`; this is the same
 /// exponent for `exp2`, typo-sized shortfall in the 16th digit included.
+#[allow(clippy::approx_constant)]
 const DYFM_OCTAVE_EXP2: f64 = 0.301_029_995_663_981 * core::f64::consts::LOG2_10;
 /// [DUMP] Exact 24-EDO quarter-tone step (`1 / 24`).
 pub const DYFM_QUARTER_STEP: f64 = 1.0 / 24.0;

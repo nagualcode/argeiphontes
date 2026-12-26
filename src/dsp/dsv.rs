@@ -9,7 +9,11 @@
 //! - Both Center Frequency and Q damping are continuously modulated by the Marigold Floating
 //!   Function (`ff`), matching AL 5's `DynamicStateVeryabyll_center_Function:` & `q_Function:`.
 
-use crate::dsp::fastmath::exp2;
+use crate::dsp::fastmath::{exp2, soft_ceiling};
+
+/// Where the band-pass state starts to bend, and the level it never passes.
+const BP_KNEE: f32 = 1.9;
+const BP_CEILING: f32 = 2.5;
 
 /// Single-channel Chamberlin SVF matching `_svfA` (`0x9a78d`) `[DUMP]`.
 #[derive(Clone, Copy, Default)]
@@ -32,12 +36,7 @@ impl ChamberlinSvf {
         let lp = self.lp + f * self.bp;
         let hp = input - lp - q * self.bp;
         // Soft-saturate the feedback bandpass state so extreme Q + rapid FF sweeps never diverge
-        let bp_raw = self.bp + f * hp;
-        let bp = if bp_raw.abs() > 2.5 {
-            2.5 * (bp_raw * 0.4).tanh()
-        } else {
-            bp_raw
-        };
+        let bp = soft_ceiling(self.bp + f * hp, BP_KNEE, BP_CEILING);
         let notch = hp + lp;
         self.lp = lp.clamp(-4.0, 4.0);
         self.bp = bp;
@@ -100,14 +99,12 @@ impl<const N: usize> SvfBank<N> {
             self.bp[k] += f[k] * hp[k];
             notch[k] = hp[k] + lp;
             self.lp[k] = lp.clamp(-4.0, 4.0);
-            hot |= self.bp[k].abs() > 2.5;
+            hot |= self.bp[k].abs() > BP_KNEE;
         }
         // The saturator only wakes when a resonance actually runs away.
         if hot {
             for b in &mut self.bp {
-                if b.abs() > 2.5 {
-                    *b = 2.5 * (*b * 0.4).tanh();
-                }
+                *b = soft_ceiling(*b, BP_KNEE, BP_CEILING);
             }
         }
         (hp, notch)

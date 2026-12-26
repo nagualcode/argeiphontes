@@ -80,6 +80,17 @@ pub fn wrap(i: usize, len: usize) -> usize {
     if i >= len { i - len } else { i }
 }
 
+/// Straight up to `knee`, then bends without a corner toward `ceiling`.
+#[inline]
+pub fn soft_ceiling(x: f32, knee: f32, ceiling: f32) -> f32 {
+    let over = x.abs() - knee;
+    if over <= 0.0 {
+        return x;
+    }
+    let room = ceiling - knee;
+    (knee + room * tanh(over / room)).copysign(x)
+}
+
 /// Largest magnitude in a slice. Eight lanes wide, so the search costs almost nothing
 /// next to the audio it guards. (`max` is associative: same answer as one at a time.)
 #[inline]

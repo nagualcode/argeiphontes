@@ -15,6 +15,7 @@
 //! cell `c` of the left channel is lane `2c`, of the right channel lane `2c + 1`.
 
 use crate::dsp::dsv::SvfBank;
+use crate::dsp::fastmath::soft_ceiling;
 
 const NUM_ECHOES: usize = 7;
 const LANES: usize = 2 * NUM_ECHOES;
@@ -122,11 +123,7 @@ impl OdranoelProcessor {
             out[k] = (y[k] * t.gain[at + k]).clamp(-2.0, 2.0);
             // Exact feedback write `buf[0] = input + y` with soft-saturation safety
             let fb_in = input[k] + out[k];
-            self.ring[(at + k) * self.cell_len + self.write] = if fb_in.abs() > 1.25 {
-                1.25 * (fb_in * 0.8).tanh()
-            } else {
-                fb_in
-            };
+            self.ring[(at + k) * self.cell_len + self.write] = soft_ceiling(fb_in, 0.9, 1.25);
             self.filled[at + k] = (self.filled[at + k] + 1).min(self.cell_len);
         }
         out
